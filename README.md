@@ -21,9 +21,13 @@ free [Freedoom](https://freedoom.github.io/) game data, and developed on a Samsu
 | Doors | Walk into them |
 | Switches, lifts | Tap USE when it appears, or flick your wrist |
 | Change weapon | Circle a finger around the edge, or turn the bezel |
-| Map | Map icon at the top. The game stands still; drag to look around, circle the edge or turn the bezel to zoom, double-tap to centre on yourself. Close with the X or the Back button |
+| Map | Map icon at the top. The game stands still; drag to look around, pinch, tap + and -, circle the edge or turn the bezel to zoom, double-tap to centre on yourself. Close with the X or the Back button |
 | Pause | Pause icon at the top, or the watch's Back button |
 | Menus | Circle the edge, turn the bezel or swipe to move; tap to choose |
+
+How to play, an illustrated guide, opens before your first level and stays in the main and pause menus.
+
+![How to play](docs/help.png)
 
 The position you hold when play starts or resumes is neutral. Secret doors do not open by themselves or show USE:
 tap the bottom of the screen, or flick, to try a wall. There is no jumping, as in the original.

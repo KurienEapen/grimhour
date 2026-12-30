@@ -17,6 +17,8 @@ MADE FOR A WATCH
 - The screen edge glows red and your watch buzzes when you are hit
 - A heartbeat that quickens as your health runs out
 - Doors open as you walk into them
+- A map you can drag and pinch
+- An illustrated guide before your first level
 
 PLAY YOUR WAY
 - Four episodes and five difficulty levels

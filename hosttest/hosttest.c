@@ -87,7 +87,7 @@ int main(int argc, char **argv)
     int fails = 0, i;
     player_t *p = &players[0];
     (void)argc;
-    Watch_Start(argv[1]); Watch_SetControl(CT_CAL_DONE, 1);
+    Watch_Start(argv[1]); Watch_SetControl(CT_CAL_DONE, 1); Watch_SetControl(CT_HELP_DONE, 1);
     if (!strcmp(argv[2], "map"))
     {
         int e = atoi(argv[3]), m = atoi(argv[4]), n = atoi(argv[5]);
@@ -106,12 +106,15 @@ int main(int argc, char **argv)
 run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CHECK(gamestate == GS_DEMOSCREEN && !demoplayback);
     tap(); CHECK(Watch_State() & ST_MENU); shot(o, "2-menu");
     events[EV_TICK] = 0; ring(50); CHECK(Menu_Selected() == 2); CHECK(events[EV_TICK] > 0); shot(o, "3-menu-ring");
-    ring(-50); CHECK(Menu_Selected() == 0); tapat(0, .5f); CHECK(!strcmp(Menu_Title(), "OPTIONS"));
+    ring(-50); CHECK(Menu_Selected() == 0 && !strcmp(Menu_Text(1), "HOW TO PLAY")); tapat(0, .5f);
+    for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); if (i < 8) tapat(.8f, -.2f); }     // help pages
+    CHECK(Menu_Selected() == 1 && gamestate == GS_DEMOSCREEN); tapat(-.8f, -.2f); Watch_PointerDown(.4f, 0); Watch_PointerUp(-.4f, 0, 0); run(3); tapat(0, .82f);
+    ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS"));
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1);
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SOUND")); tap(); shot(o, "4-sound");
     char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, 0); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, 0); CHECK(!strcmp(v, Menu_Value(0)));
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "OPTIONS")); Watch_Back(); run(5); CHECK(!strcmp(Menu_Title(), ""));
-    tapat(0, .85f); CHECK(Watch_State() & ST_TITLE); tap(); tapat(0, -.5f); CHECK(!strcmp(Menu_Title(), "EPISODE")); shot(o, "5-episode");
+    tapat(0, .85f); CHECK(Watch_State() & ST_TITLE); tap(); ring(-50); tap(); CHECK(!strcmp(Menu_Title(), "EPISODE")); shot(o, "5-episode");
     tap(); CHECK(!strcmp(Menu_Title(), "SKILL")); shot(o, "6-skill");
     Watch_PointerDown(0, .3f); Watch_PointerUp(0, -.3f, 0); run(5); CHECK(Menu_Selected() == 3);
     tapat(0, .5f); CHECK(messageToPrint); shot(o, "7-nightmare"); tapat(-.4f, .3f); CHECK(!messageToPrint && !(Watch_State() & ST_PLAYING));
@@ -152,12 +155,14 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     CHECK(leveltime == lt && imp->x == hash && p->mo->x == hx && p->mo->y == hy && p->mo->angle == a);
     ring(50); shot(o, "32-map-close"); ring(-100); ring(-100); shot(o, "33-map-far"); ring(100);
     Watch_PointerDown(.3f, .2f); for (i = 1; i <= 10; i++) Watch_PointerMove(.3f - .05f * i, .2f - .04f * i); Watch_PointerUp(-.2f, -.2f, 0); run(3); shot(o, "34-map-drag");
+    Watch_PointerDown(-.3f, 0); Watch_PointerUp(-.3f, 0, 1); Watch_Pinch(1, -.2f, 0, .2f, 0); for (i = 1; i <= 10; i++) Watch_Pinch(0, -.2f - .04f * i, 0, .2f + .04f * i, 0); run(3); shot(o, "36-map-pinch");
+    tapat(-.8f, 0); tapat(-.8f, .1f); run(3); shot(o, "37-map-minus"); tapat(.8f, 0); tapat(.7f, 0);
     CHECK(Watch_State() == ST_MAP); Watch_PointerDown(0, 0); Watch_PointerUp(0, 0, 0); run(3); Watch_PointerDown(0, 0); Watch_PointerUp(0, 0, 0); run(1); shot(o, "35-map-centred");
     remove(".savegame/doomsav5.dsg"); Watch_AutoSave(); CHECK(fopen(".savegame/doomsav5.dsg", "rb") && Watch_State() == ST_MAP && leveltime == lt);    // app left with the map open
     Watch_SetMovement(0, 0); tapat(0, -.8f); CHECK(Watch_State() == ST_PLAYING); run(10); CHECK(leveltime > lt && p->ammo[am_clip] == ammo && p->mo->x == hx);
     tapat(.35f, -.75f); CHECK(Watch_State() == ST_MAP); Watch_Back(); run(3); CHECK(Watch_State() == ST_PLAYING); run(30); CHECK(p->ammo[am_clip] == ammo);
     tapat(.2f, -.8f); Watch_Bezel(1); Watch_Bezel(1); run(5); tapat(-.3f, -.75f); run(60); CHECK(Watch_State() == ST_PLAYING && p->readyweapon == wp_pistol);
-    Watch_Pause(); run(3); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "MAP")); Watch_Back(); run(5); CHECK(Watch_State() == ST_PLAYING);
+    Watch_Pause(); run(3); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "MAP")); CHECK(!strcmp(Menu_Text(4), "HOW TO PLAY")); Watch_Back(); run(5); CHECK(Watch_State() == ST_PLAYING);
     p->health = p->mo->health = 0; p->playerstate = PST_DEAD; run(20); tap(); run(60); CHECK(p->playerstate == PST_LIVE && p->health == 100);
     for (i = 1; i <= 3; i++)        // doors and switches, on a map with both
     {
@@ -181,7 +186,8 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     Watch_Back(); run(5); gameaction = ga_victory; F_StartFinale(); run(900); shot(o, "23-story"); CHECK(gamestate == GS_FINALE);
     G_DeferedInitNew(sk_easy, 1, 1); run(60);
     // calibration, on a fresh level with a first-time player
-    G_DeferedInitNew(sk_easy, 1, 1); Watch_SetControl(CT_CAL_DONE, 0); run(200); CHECK(Watch_State() & ST_CALIBRATING);
+    G_DeferedInitNew(sk_easy, 1, 1); Watch_SetControl(CT_CAL_DONE, 0); Watch_SetControl(CT_HELP_DONE, 0); run(100); CHECK(Watch_State() == ST_MENU); int lt2 = leveltime; shot(o, "48-help-first"); for (i = 0; i < 7; i++) { tap(); CHECK(Watch_State() == ST_MENU); }
+    CHECK(leveltime == lt2); tap(); CHECK(Watch_GetControl(CT_HELP_DONE)); run(100); CHECK(Watch_State() & ST_CALIBRATING);
     CHECK(calibrate(o, 40, -20, -30, 24, .5f));
     printf("cal: dead %d far %d near %d right %d left %d\n", Watch_GetControl(CT_CAL_DEAD), Watch_GetControl(CT_CAL_FAR), Watch_GetControl(CT_CAL_NEAR), Watch_GetControl(CT_CAL_RIGHT), Watch_GetControl(CT_CAL_LEFT));
     CHECK(abs(Watch_GetControl(CT_CAL_DEAD) - 35) <= 3); CHECK(abs(Watch_GetControl(CT_CAL_FAR) - 305) <= 15 && abs(Watch_GetControl(CT_CAL_NEAR) - 135) <= 15);

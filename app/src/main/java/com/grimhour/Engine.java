@@ -11,7 +11,7 @@ final class Engine {
     static final int MOVE_SENS = 0, TURN_SENS = 1, TURN_SPEED = 2, DEAD_ZONE = 3, REV_MOVE = 4, REV_TURN = 5,
             BODY = 6, FLICK = 8, CAL_DEAD = 9, CAL_FAR = 10, CAL_NEAR = 11, CAL_RIGHT = 12, CAL_LEFT = 13;
     static final String[] CONTROL_KEYS = {"moveSens", "turnSens", "turnSpeed", "dead", "revMove", "revTurn",
-            "body", "autodoor", "flick", "calDead", "calFar", "calNear", "calRight", "calLeft", "calDone"};
+            "body", "autodoor", "flick", "calDead", "calFar", "calNear", "calRight", "calLeft", "calDone", "helpDone"};
 
     interface Listener { void onEngineEvent(int type, int strength); }
     static volatile Listener listener;
@@ -32,6 +32,7 @@ final class Engine {
     static native void pointerUp(float x, float y, boolean cancelled);
     static native void back();
     static native void setAngles(float pitch, float roll);
+    static native void pinch(boolean first, float x1, float y1, float x2, float y2);
     static native void pause();
     static native void setControl(int i, int value);
     static native int control(int i);

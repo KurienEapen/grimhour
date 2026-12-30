@@ -239,22 +239,23 @@ void M_ClearMenus (void);
 enum
 {
     newgame = 0,
+    readthis,
     options,
     loadgame,
     savegame,
-    readthis,
     quitdoom,
     main_end
 } main_e;
 
+static void M_Help(int choice) { Watch_Help(); }
+
 menuitem_t MainMenu[]=
 {
     {1,"M_NGAME",M_NewGame,'n'},
+    {1,"HELP",M_Help,'h'},
     {1,"M_OPTION",M_Options,'o'},
     {1,"M_LOADG",M_LoadGame,'l'},
     {1,"M_SAVEG",M_SaveGame,'s'},
-    // Another hickup with Special edition.
-    {1,"M_RDTHIS",M_ReadThis,'r'},
     {1,"M_QUITG",M_QuitDOOM,'q'}
 };
 
@@ -2025,8 +2026,7 @@ void M_Init (void)
     {
       case commercial:
         // Commercial has no "read this" entry.
-	MainMenu[readthis] = MainMenu[quitdoom];
-	MainDef.numitems--;
+	// the original dropped its help pages here; ours stay
 	MainDef.y += 8;
 	NewDef.prevMenu = &MainDef;
 	break;
@@ -2071,6 +2071,7 @@ menuitem_t PauseMenu[] =
     {1,"SAVE GAME",	M_PauseSave,'s'},
     {1,"LOAD GAME",	M_PauseLoad,'l'},
     {1,"CONTROLS",	M_OpenControls,'c'},
+    {1,"HELP",	M_Help,'h'},
     {1,"SOUND",		M_PauseSound,'v'},
     {1,"MAIN MENU",	M_PauseMain,'n'},
     {1,"SAVEEXIT",	M_PauseExit,'e'}
@@ -2125,7 +2126,7 @@ int Menu_Selected(void) { return itemOn; }
 // 1 = action, 2 = slider, 0 = unavailable, -1 = hidden
 int Menu_Status(int i)
 {
-    static char *hidden[] = { "M_RDTHIS", "M_DETAIL", "M_SCRNSZ", "M_MUSVOL" };
+    static char *hidden[] = { "M_DETAIL", "M_SCRNSZ", "M_MUSVOL" };
     int h;
     if (i < 0 || i >= currentMenu->numitems) return -1;
     if (currentMenu == &SaveDef && i == AUTOSAVE_SLOT) return -1;
@@ -2139,7 +2140,7 @@ char *Menu_Text(int i)
     static char *names[][2] = {
         { "M_NGAME", "NEW GAME" }, { "M_OPTION", "OPTIONS" }, { "M_LOADG", "LOAD GAME" }, { "M_SAVEG", "SAVE GAME" },
         { "M_QUITG", "QUIT" }, { "M_ENDGAM", "END GAME" }, { "M_MESSG", "MESSAGES" }, { "M_SVOL", "SOUND" },
-        { "M_SFXVOL", "VOLUME" }, { "SAVEEXIT", "SAVE & EXIT" } };
+        { "M_SFXVOL", "VOLUME" }, { "SAVEEXIT", "SAVE & EXIT" }, { "HELP", "HOW TO PLAY" } };
     static char *freedoom[] = { "OUTPOST OUTBREAK", "MILITARY LABS", "EVENT HORIZON", "DOUBLE IMPACT",
         "PLEASE DON'T KILL ME!", "WILL THIS HURT?", "BRING ON THE PAIN", "EXTREME CARNAGE", "MAYHEM!" };
     static char *plain[] = { "EPISODE 1", "EPISODE 2", "EPISODE 3", "EPISODE 4",

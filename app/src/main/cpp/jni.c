@@ -206,6 +206,7 @@ FN(pointerDown)(JNIEnv *e, jclass c, jfloat x, jfloat y) { (void)e; (void)c; Wat
 FN(pointerMove)(JNIEnv *e, jclass c, jfloat x, jfloat y) { (void)e; (void)c; Watch_PointerMove(x, y); }
 FN(pointerUp)(JNIEnv *e, jclass c, jfloat x, jfloat y, jboolean cancelled) { (void)e; (void)c; Watch_PointerUp(x, y, cancelled); }
 FN(setAngles)(JNIEnv *e, jclass c, jfloat p, jfloat r) { (void)e; (void)c; Watch_SetAngles(p, r); }
+FN(pinch)(JNIEnv *e, jclass c, jboolean first, jfloat x1, jfloat y1, jfloat x2, jfloat y2) { (void)e; (void)c; Watch_Pinch(first, x1, y1, x2, y2); }
 FN(pause)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Pause(); }
 FN(setControl)(JNIEnv *e, jclass c, jint i, jint v) { (void)e; (void)c; Watch_SetControl(i, v); }
 JNIEXPORT jint JNICALL Java_com_grimhour_Engine_control(JNIEnv *e, jclass c, jint i) { (void)e; (void)c; return Watch_GetControl(i); }

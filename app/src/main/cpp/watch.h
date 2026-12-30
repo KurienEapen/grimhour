@@ -11,7 +11,7 @@ enum { CT_MOVE_SENS, CT_TURN_SENS, CT_TURN_SPEED, CT_DEAD_ZONE,
        // measured by the calibration, in tenths of a degree: the dead zone, then how far past it
        // is full speed when tilting the far edge down, up, the right side down, the left side down
        CT_CAL_DEAD = CT_COUNT, CT_CAL_FAR, CT_CAL_NEAR, CT_CAL_RIGHT, CT_CAL_LEFT,
-       CT_CAL_DONE, CT_ALL };                         // Watch_State bits
+       CT_CAL_DONE, CT_HELP_DONE, CT_ALL };                         // Watch_State bits
 
 // --- called by the engine
 void Watch_Present(const uint8_t *indexed, const uint32_t *palette);
@@ -45,11 +45,13 @@ void Watch_TapKey(int key);
 void Watch_PointerDown(float x, float y);
 void Watch_PointerMove(float x, float y);
 void Watch_PointerUp(float x, float y, int cancelled);
+void Watch_Pinch(int first, float x1, float y1, float x2, float y2);     // two fingers; first = they just landed
 void Watch_Pause(void);
 int  Watch_GetControl(int i);
 void Watch_SetControl(int i, int value);
 void Watch_ResetControls(void);
 void Watch_SetAngles(float pitch, float roll);                  // while ST_CALIBRATING: degrees, > 0 is far edge / right side down
+void Watch_Help(void);                                          // show how to play, over the menu; engine thread
 void Watch_Calibrate(void);                                     // engine thread
 void Watch_Back(void);                                          // leave the map or the current menu page
 void Watch_Exit(void);                                          // save progress, then quit

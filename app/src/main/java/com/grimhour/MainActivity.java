@@ -45,6 +45,7 @@ public class MainActivity extends Activity
     private FrameLayout root;
     private ScrollView about;
     private boolean started, resumed, wasSteering;
+    private boolean pinching, pinchFresh;
     private long lastGyro, ignoreFlickUntil;
 
     @Override protected void onCreate(Bundle state) {
@@ -186,7 +187,20 @@ public class MainActivity extends Activity
         // from the centre of the screen, 1 = its edge
         float r = Math.min(root.getWidth(), root.getHeight()) / 2f;
         float x = (e.getX() - root.getWidth() / 2f) / r, y = (e.getY() - root.getHeight() / 2f) / r;
-        switch (e.getActionMasked()) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !pinching && (Engine.state() & Engine.MAP) != 0) {
+            Engine.pointerUp(x, y, true);       // the first finger is no longer a drag
+            pinching = true;
+        }
+        if (pinching) {                         // until every finger has left
+            if (action == MotionEvent.ACTION_MOVE && e.getPointerCount() > 1) {
+                Engine.pinch(pinchFresh, x, y, (e.getX(1) - root.getWidth() / 2f) / r, (e.getY(1) - root.getHeight() / 2f) / r);
+                pinchFresh = false;
+            } else pinchFresh = true;           // fingers came or went: measure anew
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) pinching = false;
+            return true;
+        }
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
                 Engine.pointerDown(x, y);
                 break;
