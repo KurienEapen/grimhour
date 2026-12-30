@@ -346,11 +346,13 @@ enum
     mousesens,
     option_empty2,
     soundvol,
+    privacy,
     about,
     opt_end
 } options_e;
 
 static void M_About(int choice) { Platform_Event(EV_ABOUT, 0); }
+static void M_Privacy(int choice) { Platform_Event(EV_ABOUT, 1); }
 
 menuitem_t OptionsMenu[]=
 {
@@ -361,6 +363,7 @@ menuitem_t OptionsMenu[]=
     {1,"CONTROLS",	M_OpenControls,'c'},
     {-1,"",0,'\0'},
     {1,"M_SVOL",	M_Sound,'s'},
+    {1,"PRIVACY",	M_Privacy,'p'},
     {1,"LICENCES",	M_About,'l'}
 };
 

@@ -8,10 +8,15 @@ if (uploadFile.exists()) uploadFile.withInputStream { uploadKey.load(it) }
 
 // licence texts shown in the app
 def licences = tasks.register('licences', Copy) {
-    from rootProject.files('LICENSE', 'FREEDOOM-COPYING.txt', 'FREEDOOM-CREDITS.txt', 'BUNGEE-OFL.txt')
+    from rootProject.files('PRIVACY.md', 'LICENSE', 'FREEDOOM-COPYING.txt', 'FREEDOOM-CREDITS.txt', 'BUNGEE-OFL.txt')
     into layout.buildDirectory.dir('licences/licences')
 }
 preBuild.dependsOn licences
+
+// never make a Play bundle that Google would refuse
+tasks.matching { it.name == 'bundlePlay' }.configureEach {
+    doFirst { if (uploadKey.isEmpty()) throw new GradleException("No upload key: set GRIMHOUR_UPLOAD to upload.properties") }
+}
 
 android {
     namespace 'com.grimhour'
@@ -21,8 +26,8 @@ android {
         applicationId 'com.grimhour'
         minSdk 30
         targetSdk 35
-        versionCode 3
-        versionName '1.2'
+        versionCode 4
+        versionName '1.2.1'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }   // the Watch 4 runs 32-bit apps
     }
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('licences')

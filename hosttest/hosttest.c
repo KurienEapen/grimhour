@@ -124,7 +124,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); if (i < 8) tapat(.8f, -.2f); }     // help pages
     CHECK(Menu_Selected() == 1 && gamestate == GS_DEMOSCREEN); tapat(-.8f, -.2f); Watch_PointerDown(.4f, 0); Watch_PointerUp(-.4f, 0, 0); run(3); tapat(0, .82f);
     ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS")); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "END GAME"));
-    ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1);
+    ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1); ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "PRIVACY")); tap(); CHECK(events[EV_ABOUT] == 2); shot(o, "55-privacy");
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SOUND")); tap(); shot(o, "4-sound");
     char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, 0); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, 0); CHECK(!strcmp(v, Menu_Value(0)));
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "OPTIONS")); Watch_Back(); run(5); CHECK(!strcmp(Menu_Title(), ""));

@@ -250,7 +250,7 @@ public class MainActivity extends Activity
 
     @Override public void onEngineEvent(int type, int strength) {
         if (type == Engine.EV_QUIT) { runOnUiThread(this::finishAndRemoveTask); return; }
-        if (type == Engine.EV_ABOUT) { runOnUiThread(this::openAbout); return; }
+        if (type == Engine.EV_ABOUT) { runOnUiThread(() -> openAbout(strength == 1)); return; }
         if (type == Engine.EV_SETTING) { runOnUiThread(this::saveControls); return; }
         ignoreFlickUntil = SystemClock.uptimeMillis() + 250;        // do not feel our own buzz
         int amp = Math.max(1, strength * 255 / 100);
@@ -278,12 +278,14 @@ public class MainActivity extends Activity
                 Engine.control(Engine.REV_MOVE) == 1, Engine.control(Engine.REV_TURN) == 1);
     }
 
-    // ------------------------------------------------------------ licences page, over the game's menu
+    // ------------------------------------------------------------ privacy and licences pages, over the game's menu
 
-    private void openAbout() {
+    private void openAbout(boolean privacy) {
         if (about != null) return;
-        StringBuilder all = new StringBuilder(asset("about.txt"));
-        for (String f : new String[] {"FREEDOOM-COPYING.txt", "FREEDOOM-CREDITS.txt", "BUNGEE-OFL.txt", "LICENSE"})
+        StringBuilder all = new StringBuilder(privacy
+                ? asset("licences/PRIVACY.md").replaceAll("(?m)^# |\\*\\*", "").replaceAll("(?m)^- ", "\u2022 ").replaceAll("(?<=\\S)\n *(?=[^\\s\u2022])", " ")
+                : asset("about.txt"));
+        if (!privacy) for (String f : new String[] {"FREEDOOM-COPYING.txt", "FREEDOOM-CREDITS.txt", "BUNGEE-OFL.txt", "LICENSE"})
             all.append("\n\n----------\n\n").append(asset("licences/" + f));
         TextView text = new TextView(this);
         text.setText(all);
