@@ -24,6 +24,7 @@
 #include "v_video.h"
 #include "w_wad.h"
 #include "z_zone.h"
+#include "p_saveg.h"
 #include "watch.h"
 #include "third_party/bungee.h"
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -222,31 +223,37 @@ void Watch_Back(void)
     if (menuactive) Watch_TapKey(!messageToPrint && Menu_HasParent() ? KEY_BACKSPACE : KEY_ESCAPE);
 }
 
-static int InUseButton(float x, float y) { return fabsf(x) < 0.42f && y > 0.6f; }
+// ---- sizes people can touch and read: 48 dp, and 12 sp (10 for asides), in units of the screen's radius
+static _Atomic float dp_radius = 112.5f, dp_density = 2, font_scale = 1;
+void Watch_Display(float density, float font) { dp_density = density; font_scale = clampf(font, 0.8f, 1.3f); }
+static float Touch48(void) { return clampf(48 / dp_radius, 0.3f, 0.5f); }
+static float CapSize(float sp) { return sp * 0.72f * font_scale / dp_radius; }      // height of Bungee's capitals
+
+static int InUseButton(float x, float y) { return fabsf(x) < 0.5f && y > 1 - Touch48(); }
 // pause and map share the top of the screen; on the map all of it is the X
-static int InTopButtons(float x, float y) { return fabsf(x) < 0.52f && y < -0.68f; }
+static int InTopButtons(float x, float y) { return fabsf(x) < 0.6f && y < Touch48() - 1; }
 
 static void MenuTap(float x, float y)
 {
     if (help_page)
     {
-        if (y > 0.68f) Watch_Back();
+        if (y > 1 - Touch48()) Watch_Back();
         else HelpGo(x < -0.5f ? -1 : 1);
         return;
     }
     if (cal_step)
     {
         int try = cal_step == CAL_TRY || cal_step == PIN_TRY;
-        cal_request = y > 0.68f && !try ? CAL_CANCEL : try && x < 0 ? CAL_REDO : CAL_OK;
+        cal_request = y > 1 - Touch48() && !try ? CAL_CANCEL : try && x < 0 ? CAL_REDO : CAL_OK;
         return;
     }
 
     int sel = Menu_Selected(), slider = Menu_Status(sel) == 2;
-    int dir = y < (slider ? -0.46f : -0.27f) ? -1 : y > (slider ? 0.44f : 0.27f) ? 1 : 0;
+    int dir = y < -0.5f ? -1 : y > 1 - 2 * Touch48() ? 1 : 0;
 
     if (messageToPrint)
         Watch_TapKey(!messageNeedsInput ? KEY_ENTER : x < 0 ? KEY_ESCAPE : key_menu_confirm);
-    else if (y > 0.68f) Watch_Back();
+    else if (y > 1 - Touch48()) Watch_Back();
     else if (dir && Neighbour(sel, dir) >= 0)
     {
         int to = Neighbour(sel, dir);
@@ -307,6 +314,12 @@ void Watch_PointerMove(float x, float y)
         drag_y = y;
         return;
     }
+    if (ptr == P_RING && !ring_used && ptr_x < -0.6f && x - ptr_x > 0.4f && fabsf(y - ptr_y) < 0.25f)
+    {
+        ptr = P_NONE;                                       // a swipe in from the left edge goes back, everywhere
+        Platform_Event(EV_BACK, 0);
+        return;
+    }
     // near the centre the angle is meaningless
     if (ptr != P_RING || system_ring || x * x + y * y < 0.16f) return;
     a = atan2f(y, x);
@@ -333,7 +346,7 @@ void Watch_PointerUp(float x, float y, int cancelled)
         uint32_t now = DG_GetTicksMs();
         if (map_dragged || fabsf(dx) >= 0.2f || fabsf(dy) >= 0.2f) map_tapped = 0;
         else if (InTopButtons(ptr_x, ptr_y)) map_open = 0;
-        else if (fabsf(ptr_y) < 0.26f && fabsf(ptr_x) > 0.64f) { MapZoom(ptr_x > 0 ? 1 : -1); map_tapped = 0; }
+        else if (fabsf(ptr_y) < 0.26f && fabsf(ptr_x) > 1 - Touch48()) { MapZoom(ptr_x > 0 ? 1 : -1); map_tapped = 0; }
         else if (map_tapped && now - map_tapped < 400) { MapCentre(); map_tapped = 0; }
         else map_tapped = now;
         return;
@@ -348,11 +361,11 @@ void Watch_PointerUp(float x, float y, int cancelled)
         }
         else Tap(ptr_x, ptr_y);
     }
+    else if (was == P_MENU && dx > 0.35f && fabsf(dy) < dx / 2 && help_page <= 1) Platform_Event(EV_BACK, 0);     // to the right is back
     else if (was == P_MENU && menuactive && !messageToPrint)
     {
         if (help_page) { if (dx > 0 || help_page < HELP_PAGES) HelpGo(dx < 0 ? 1 : -1); }
         else if (fabsf(dy) > fabsf(dx)) Step(dy < 0 ? 1 : -1);   // the list follows the finger
-        else if (Menu_Status(Menu_Selected()) == 2) Watch_TapKey(dx < 0 ? KEY_LEFTARROW : KEY_RIGHTARROW);
     }
 }
 
@@ -858,11 +871,12 @@ static float Advance(int ch)                                // in capital height
 static int Upper(int c) { return c == '\n' ? ' ' : c >= 'a' && c <= 'z' ? c - 32 : (unsigned char)c; }
 
 // Centred on (cx, cy); capitals are `size` tall unless that would exceed width.
-static void Text(float cx, float cy, float size, float width, const char *s, int len, int style)
-{
-    float w = 0, pen;
-    int i, px, x, y, top;
+#ifdef HOSTTEST
+void (*watch_text_seen)(const char *s, int n, float cap_px, float x0, float y0, float x1, float y1, int minor);
+#endif
 
+static void FontInit(void)
+{
     if (!font_cap)
     {
         int x0, y0, x1, y1;
@@ -870,6 +884,18 @@ static void Text(float cx, float cy, float size, float width, const char *s, int
         stbtt_GetCodepointBox(&font, 'H', &x0, &y0, &x1, &y1);
         font_cap = y1;
     }
+}
+
+// Never smaller than the user can read, never past the round edge. DULL is for asides.
+static void Text(float cx, float cy, float size, float width, const char *s, int len, int style)
+{
+    float w = 0, pen, edge;
+    int i, px, x, y, top;
+
+    FontInit();
+    size = fmaxf(size, CapSize(style == DULL ? 10 : 12));
+    edge = fminf(fabsf(cy) + size / 2, 0.99f);
+    width = fminf(width, 2 * (sqrtf(1 - edge * edge) - fabsf(cx) - 0.03f));
     for (i = 0; i < len && s[i]; i++) w += Advance(Upper(s[i]));
     if (w <= 0) return;
     if (w * size > width) size = width / w;
@@ -877,6 +903,9 @@ static void Text(float cx, float cy, float size, float width, const char *s, int
     if (px < 6) px = 6;
     pen = cv_w / 2.0f + cx * cv_r - w * px / 2;
     top = (int)(cv_h / 2.0f + cy * cv_r - px / 2.0f);
+#ifdef HOSTTEST
+    if (watch_text_seen && style != SHADOW) watch_text_seen(s, len, px, pen, top, pen + w * px, top + px, style == DULL);
+#endif
     for (i = 0; i < len && s[i]; i++)
     {
         glyph_t *g = Glyph(Upper(s[i]), px);
@@ -892,6 +921,30 @@ static void Text(float cx, float cy, float size, float width, const char *s, int
 static void Label(float cx, float cy, float size, float width, const char *s, int style)
 {
     Text(cx, cy, size, width, s, strlen(s), style);
+}
+
+// Instructions: quiet in colour, but as large as anything that has to be read.
+static void Info(float cy, float size, float width, const char *s, int alert)
+{
+    int n = strlen(s);
+    size = fmaxf(size, CapSize(12));
+    Text(0, cy, size, width, s, n, alert ? ALERT : DULL);
+}
+
+// How much of s fits on a line, breaking at spaces.
+static int WrapLine(const char *s, float size, float width)
+{
+    int i, fit = 0;
+    float w = 0;
+    FontInit();
+    for (i = 0; s[i]; i++)
+    {
+        if (s[i] == '\n' && s[i + 1] == '\n') return i;
+        if (s[i] == ' ' || s[i] == '\n') fit = i;
+        w += Advance(Upper(s[i])) * size;
+        if (w > width) return fit ? fit : i ? i : 1;
+    }
+    return i;
 }
 
 static void Outlined(float cx, float cy, float size, float width, const char *s, int style)
@@ -996,35 +1049,35 @@ static void DrawPinchSetup(void)
 
     if (step == PIN_INTRO)
     {
-        Label(0, -0.72f, 0.12f, 1.1f, "PINCH TO FIRE", WARM);
-        PinchPicture(-0.28f, 0.42f, w * 0.12f, w < 0.15f);
-        Label(0, 0.1f, 0.08f, 1.7f, "USE THE HAND THAT", DULL);
-        Label(0, 0.22f, 0.08f, 1.7f, "WEARS THE WATCH", DULL);
-        Pill(0, 0.48f, 0.5f, 0.14f, RGB(255, 130, 50));
-        Pill(0, 0.48f, 0.48f, 0.12f, RGB(45, 14, 8));
-        Label(0, 0.48f, 0.12f, 0.8f, "START", WARM);
+        Label(0, -0.6f, 0.12f, 1.4f, "PINCH TO FIRE", WARM);
+        PinchPicture(-0.36f, 0.3f, w * 0.12f, w < 0.15f);
+        Info(-0.06f, 0.08f, 1.8f, "USE THE HAND THAT", 0);
+        Info(0.09f, 0.08f, 1.8f, "WEARS THE WATCH", 0);
+        Pill(0, 0.34f, 0.5f, 0.14f, RGB(255, 130, 50));
+        Pill(0, 0.34f, 0.48f, 0.12f, RGB(45, 14, 8));
+        Label(0, 0.34f, 0.12f, 0.8f, "START", WARM);
         return;
     }
     if (step != PIN_TRY) ProgressRing(cal_progress);
     if (step == PIN_STILL)
     {
         Label(0, -0.3f, 0.17f, 1.5f, "HOLD STILL", WARM);
-        Label(0, 0.1f, 0.09f, 1.4f, cal_shaky ? "TOO SHAKY, TRY AGAIN" : "FINGERS APART", cal_shaky ? ALERT : DULL);
+        Info(0.1f, 0.09f, 1.6f, cal_shaky ? "TOO SHAKY!" : "FINGERS APART", cal_shaky);
     }
     else if (step == PIN_LEARN)
     {
-        Label(0, -0.62f, 0.12f, 1.2f, "PINCH FIRMLY", WARM);
+        Label(0, -0.6f, 0.12f, 1.4f, "PINCH FIRMLY", WARM);
         PinchPicture(-0.18f, 0.42f, lit ? 0 : 0.1f, lit);
         snprintf(n, sizeof n, "%d", 5 - pin_count);
         Label(0, 0.28f, 0.2f, 0.5f, n, WARM);
-        Label(0, 0.54f, 0.08f, 1.3f, DG_GetTicksMs() - cal_since > 9000 && !pin_count ? "TAP THEM TOGETHER HARDER" : "MORE TIMES", DULL);
+        Info(0.53f, 0.08f, 1.4f, DG_GetTicksMs() - cal_since > 9000 && !pin_count ? "TAP HARDER" : "MORE TIMES", 0);
     }
     else
     {
         Label(0, -0.76f, 0.13f, 0.9f, "TRY IT", WARM);
         PinchPicture(-0.3f, 0.45f, lit ? 0 : 0.1f, lit);
         Label(0, 0.1f, 0.13f, 1.0f, lit ? "BANG!" : "PINCH", lit ? ALERT : DULL);
-        Label(0, 0.3f, 0.075f, 1.7f, "TILT TOO: THAT SHOULD NOT FIRE", DULL);
+        Info(0.31f, 0.075f, 1.75f, "TILTING: NO FIRE", 0);
         Label(-0.42f, 0.56f, 0.14f, 0.6f, "REDO", DULL);
         Label(0.42f, 0.56f, 0.14f, 0.6f, "KEEP", WARM);
     }
@@ -1037,14 +1090,14 @@ static void DrawCalibration(void)
     int step = cal_step;
     float x, y;
 
-    Clear(RGB(16, 0, 0));
+    Clear(0xff000000u);
     if (step != CAL_TRY && step != PIN_TRY) Label(0, 0.8f, 0.09f, 0.8f, cal_first_run ? "SKIP" : "CANCEL", DULL);
     if (step >= PIN_INTRO) { DrawPinchSetup(); return; }
     if (step == CAL_INTRO)
     {
         Label(0, -0.6f, 0.15f, 1.3f, "CALIBRATE", WARM);
-        Label(0, -0.22f, 0.095f, 1.6f, "HOLD YOUR WRIST", DULL);
-        Label(0, -0.06f, 0.095f, 1.6f, "THE WAY YOU PLAY", DULL);
+        Info(-0.24f, 0.095f, 1.75f, "HOLD YOUR WRIST", 0);
+        Info(-0.07f, 0.095f, 1.75f, "THE WAY YOU PLAY", 0);
         Pill(0, 0.32f, 0.5f, 0.15f, RGB(255, 130, 50));
         Pill(0, 0.32f, 0.48f, 0.13f, RGB(45, 14, 8));
         Label(0, 0.32f, 0.13f, 0.8f, "START", WARM);
@@ -1070,7 +1123,7 @@ static void DrawCalibration(void)
     if (step == CAL_STILL)
     {
         Label(0, -0.4f, 0.17f, 1.5f, "HOLD STILL", WARM);
-        Label(0, 0.42f, 0.09f, 1.4f, cal_shaky ? "TOO SHAKY, TRY AGAIN" : "MEASURING YOUR WOBBLE", cal_shaky ? ALERT : DULL);
+        Info(0.42f, 0.09f, 1.5f, cal_shaky ? "TOO SHAKY!" : "MEASURING", cal_shaky);
         Dot(0, 0, 0.16f, RGB(75, 38, 26));
         if (cal_n > 1) Dot(clampf(cal_roll / 12, -1, 1) * 0.15f, clampf(-cal_pitch / 12, -1, 1) * 0.15f, 0.06f, CREAM);
         return;
@@ -1078,7 +1131,7 @@ static void DrawCalibration(void)
     if (step == CAL_CENTRE)
     {
         Label(0, -0.42f, 0.15f, 1.5f, "RELAX", WARM);
-        Label(0, 0.45f, 0.09f, 1.5f, "BACK TO YOUR START POSITION", DULL);
+        Info(0.45f, 0.09f, 1.5f, "BACK TO START", 0);
         Dot(0, 0, 0.16f, RGB(75, 38, 26));
         Dot(x, y, 0.06f, CREAM);
         return;
@@ -1086,9 +1139,8 @@ static void DrawCalibration(void)
     Arrow(ax[step], ay[step], cal_progress > 0 ? RGB(255, 140, 50) : RGB(120, 62, 40));
     Dot(0, 0, 0.13f, RGB(75, 38, 26));
     Dot(x, y, 0.06f, CREAM);
-    Label(0, -0.64f, 0.13f, 1.15f, name[step], WARM);
-    Label(0, 0.57f, 0.08f, 1.3f, cal_wrong ? "THE OTHER WAY" : cal_progress > 0 ? "HOLD IT THERE" : "AS FAR AS IS COMFORTABLE",
-          cal_wrong ? ALERT : DULL);
+    Label(0, -0.56f, 0.12f, 1.35f, name[step], WARM);
+    Info(0.57f, 0.08f, 1.45f, cal_wrong ? "THE OTHER WAY" : cal_progress > 0 ? "HOLD IT THERE" : "NOT TOO FAR", cal_wrong);
 }
 
 // One big item in the middle, its neighbours above and below.
@@ -1097,18 +1149,19 @@ static void DrawHelp(void);
 static void DrawMenu(void)
 {
     int sel = Menu_Selected(), prev = Neighbour(sel, -1), next = Neighbour(sel, 1), i, n = 0, at = 0;
+    float u = Touch48(), mid = 0.25f - u, below = 1 - 1.5f * u;      // each in the middle of what it takes to tap it
 
     if (cal_step) { DrawCalibration(); return; }
     if (help_page) { DrawHelp(); return; }
     if (messageToPrint) { DrawMessage(); return; }
-    Label(0, -0.8f, 0.09f, 0.85f, Menu_Title(), DULL);
-    Label(0, 0.8f, 0.1f, 0.8f, "< BACK", WARM);
+    Label(0, -0.82f, 0.09f, 0.95f, Menu_Title(), DULL);
+    Label(0, 0.78f, 0.1f, 0.9f, "< BACK", WARM);
     if (Menu_Status(sel) == 2)
     {
-        float vy = Menu_IsControls() ? -0.1f : 0.06f;
-        if (prev >= 0) Label(0, -0.6f, 0.08f, 1.1f, Menu_Text(prev), DULL);
-        if (next >= 0) Label(0, 0.59f, 0.08f, 1.15f, Menu_Text(next), DULL);
-        Outlined(0, -0.38f, 0.14f, 1.55f, Menu_Text(sel), WARM);
+        float vy = -0.13f;
+        if (prev >= 0) Label(0, -0.61f, 0.08f, 1.4f, Menu_Text(prev), DULL);
+        if (next >= 0) Label(0, 0.45f, 0.08f, 1.5f, Menu_Text(next), DULL);
+        Outlined(0, -0.4f, 0.14f, 1.72f, Menu_Text(sel), WARM);
         Outlined(-0.55f, vy, 0.22f, 0.4f, "-", WARM);
         Outlined(0, vy, 0.24f, 0.6f, Menu_Value(sel), WARM);
         Outlined(0.55f, vy, 0.22f, 0.4f, "+", WARM);
@@ -1116,24 +1169,24 @@ static void DrawMenu(void)
         {
             float t = clampf(move_turn, -2, 2) / 2, f = clampf(move_forward, -1, 1);
             // live preview, clear of the words: where the current tilt would take you
-            Dot(0, 0.29f, 0.2f, RGB(110, 60, 40));
-            Dot(0, 0.29f, 0.185f, RGB(24, 8, 6));
-            Dot(0, 0.29f, 0.05f, RGB(75, 38, 26));
-            Dot(t * 0.145f, 0.29f - f * 0.145f, 0.04f, f || t ? RGB(255, 60, 30) : RGB(200, 200, 200));
+            Dot(0, 0.19f, 0.16f, RGB(110, 60, 40));
+            Dot(0, 0.19f, 0.147f, RGB(24, 8, 6));
+            Dot(0, 0.19f, 0.04f, RGB(75, 38, 26));
+            Dot(t * 0.11f, 0.19f - f * 0.11f, 0.034f, f || t ? RGB(255, 60, 30) : RGB(200, 200, 200));
         }
     }
     else
     {
-        if (prev >= 0) Label(0, -0.46f, 0.13f, 1.35f, Menu_Text(prev), DULL);
-        if (next >= 0) Label(0, 0.46f, 0.13f, 1.35f, Menu_Text(next), DULL);
-        Label(0, Menu_Value(sel)[0] ? -0.06f : 0, 0.21f, 1.68f, Menu_Text(sel), WARM);
-        Label(0, 0.17f, 0.12f, 0.6f, Menu_Value(sel), WARM);
+        if (prev >= 0) Label(0, -0.62f, 0.13f, 1.4f, Menu_Text(prev), DULL);
+        if (next >= 0) Label(0, below, 0.13f, 1.5f, Menu_Text(next), DULL);
+        Label(0, Menu_Value(sel)[0] ? mid - 0.07f : mid, 0.21f, 1.76f, Menu_Text(sel), WARM);
+        Label(0, mid + 0.13f, 0.12f, 0.6f, Menu_Value(sel), WARM);
     }
     for (i = 0; i < Menu_Count(); i++)
         if (Menu_Status(i) != -1) { if (i == sel) at = n; n++; }
     for (i = 0; n > 1 && i < n; i++)            // where we are in the list
     {
-        float a = (i - (n - 1) / 2.0f) * 0.13f;
+        float a = 0.04f + i * 0.075f;           // below the widest words
         Dot(cosf(a) * 0.94f, sinf(a) * 0.94f, i == at ? 0.032f : 0.018f, i == at ? CREAM : 0xff707070u);
     }
 }
@@ -1142,31 +1195,20 @@ static void TextOutlined(float y, const char *s, int n)
 {
     int i;
     for (i = 0; i < 4; i++)
-        Text(i & 1 ? 0.013f : -0.013f, y + (i & 2 ? 0.013f : -0.013f), 0.09f, 1.45f, s, n, SHADOW);
-    Text(0, y, 0.09f, 1.45f, s, n, WARM);
-}
-
-// How much of s fits on a line of `max` characters, breaking at spaces.
-static int WrapLine(const char *s, int max)
-{
-    int i, fit = 0;
-    for (i = 0; s[i] && i <= max; i++)
-    {
-        if (s[i] == '\n' && s[i + 1] == '\n') return i;
-        if (s[i] == ' ' || s[i] == '\n') fit = i;
-    }
-    return !s[i] && i <= max ? i : fit ? fit : i;
+        Text(i & 1 ? 0.013f : -0.013f, y + (i & 2 ? 0.013f : -0.013f), 0.09f, 1.6f, s, n, SHADOW);
+    Text(0, y, 0.09f, 1.6f, s, n, WARM);
 }
 
 static void DrawHudMessage(const char *s)
 {
-    int n = WrapLine(s, 20), line;
-    for (line = 0; *s && line < 3; line++)
+    float size = fmaxf(0.09f, CapSize(12));
+    int n = WrapLine(s, size, 1.35f), line;
+    for (line = 0; *s && line < 4; line++)
     {
-        TextOutlined(-0.62f + line * 0.135f, s, n);
+        TextOutlined(-0.62f + line * size * 1.45f, s, n);
         s += n;
         while (*s == ' ') s++;
-        n = WrapLine(s, 20);
+        n = WrapLine(s, size, 1.45f);
     }
 }
 
@@ -1278,7 +1320,7 @@ static void DrawMap(void)
     int i, pass;
 #define MX(v) (((v) / 65536.0f - ox) * s)
 #define MY(v) ((oy - (v) / 65536.0f) * s)
-    Clear(RGB(16, 0, 0));
+    Clear(0xff000000u);
     for (pass = 0; pass < 3; pass++)        // walls go on top
         for (i = 0; i < numlines; i++)
         {
@@ -1322,10 +1364,19 @@ static void DrawMap(void)
     }
     if (!map_touched && DG_GetTicksMs() - map_since < 4000)
     {
-        Outlined(0, 0.6f, 0.08f, 1.3f, "DRAG TO LOOK AROUND", WARM);
-        Outlined(0, 0.74f, 0.08f, 1.1f, "PINCH TO ZOOM", WARM);
+        Outlined(0, 0.4f, 0.08f, 1.5f, "PINCH TO ZOOM", WARM);
+        Outlined(0, 0.57f, 0.08f, 1.4f, "DRAG TO MOVE", WARM);
     }
-    else Outlined(0, 0.76f, 0.075f, 1.0f, Hud_MapTitle(), DULL);
+    else
+    {
+        char *t = Hud_MapTitle(), line[2][40];
+        float size = fmaxf(0.075f, CapSize(10));
+        int n = WrapLine(t, size, 1.15f);
+        snprintf(line[0], sizeof line[0], "%.*s", n, t);
+        snprintf(line[1], sizeof line[1], "%s", t[n] ? t + n + 1 : "");
+        if (line[1][0]) Outlined(0, 0.73f - 1.45f * size, size, 1.4f, line[0], DULL);
+        Outlined(0, 0.73f, size, 1.2f, line[line[1][0] != 0], DULL);
+    }
 }
 
 static void UseIcon(float cx, float cy, float s)
@@ -1339,13 +1390,13 @@ static void UseIcon(float cx, float cy, float s)
 // Story text between episodes, rolling up the screen.
 static void DrawStory(const char *s, int count)
 {
-    float y = 0.45f - count / 60.0f * 0.16f;
+    float size = fmaxf(0.09f, CapSize(12)), pitch = size * 1.7f, y = 0.45f - count / 60.0f * pitch;
     int n;
-    for (; *s; s += n, y += 0.16f)
+    for (; *s; s += n, y += pitch)
     {
         while (*s == ' ' || *s == '\n') { if (s[0] == '\n' && s[1] == '\n') y += 0.1f; s++; }
-        n = WrapLine(s, 22);
-        if (y > -0.8f && y < 0.8f) Text(0, y, 0.09f, 1.95f * sqrtf(1 - y * y) - 0.12f, s, n, WARM);
+        n = WrapLine(s, size, 1.35f);
+        if (y > -0.68f && y < 0.68f) Text(0, y, size, 1.5f, s, n, WARM);
     }
 }
 
@@ -1438,7 +1489,7 @@ static void Poly(const float (*p)[2], int n, float cy, float size, uint32_t top,
     }
 }
 
-// The title: a clock whose hands, at ten past ten, are the brows of an angry face.
+// The title, on black: a clock whose hands, at ten past ten, are the brows of an angry face.
 static void DrawTitle(void)
 {
     static const float hour[4][2] = { { 0.082f, 0.057f }, { -0.298f, -0.114f }, { -0.511f, -0.351f }, { -0.213f, -0.237f } }, minute[4][2] = { { -0.081f, 0.059f }, { 0.277f, -0.282f }, { 0.631f, -0.459f }, { 0.354f, -0.177f } };
@@ -1451,8 +1502,9 @@ static void DrawTitle(void)
         {
             float dx = (x - cv_w / 2.0f) / cv_r, dy = (y - cv_h / 2.0f) / cv_r - 1.15f;
             float g = clampf(1 - (dx * dx * 0.6f + dy * dy) / 2.4f, 0, 1);
+            g = clampf((g - 0.35f) / 0.65f, 0, 1);
             g *= g;
-            cv[y * cv_stride + x] = RGB((int)(14 + 125 * g), (int)(3 + 26 * g), (int)(4 + 6 * g));
+            cv[y * cv_stride + x] = RGB((int)(105 * g), (int)(22 * g), (int)(5 * g));
         }
     for (i = 0; i < 60; i++)
     {
@@ -1514,22 +1566,22 @@ static void WatchShape(float cy, float size, float pitch, float roll, uint32_t s
 static void DrawHelp(void)
 {
     static const struct { const char *title, *text; } page[HELP_PAGES] = {
-        { "MOVE", "Tilt forward to run. Tilt back to retreat." },
-        { "TURN", "Tilt left or right to turn. Tilt more to turn faster." },
-        { "FIRE", "Touch and hold to keep firing. Or pinch: turn it on in Controls." },
-        { "WEAPONS", "Circle a finger around the edge to change weapon." },
-        { "DOORS & SWITCHES", "Walk into doors. Tap USE for switches and lifts." },
-        { "MAP", "Tap the map icon. The game waits while you look." },
-        { "MAP ZOOM", "Pinch, circle the edge, or tap + and -. Drag to look around." },
-        { "PAUSE & SAVE", "Tap pause to save or change controls. Leaving saves too." } };
+        { "MOVE", "Tilt forward to run, back to retreat." },
+        { "TURN", "Tilt to a side. More tilt, faster turn." },
+        { "FIRE", "Hold the screen. Or turn on pinch in Controls." },
+        { "WEAPONS", "Circle the edge with a finger." },
+        { "DOORS", "Walk into doors. Tap USE on switches." },
+        { "MAP", "Tap the map icon. The game waits." },
+        { "MAP ZOOM", "Pinch or circle the edge. Drag to move." },
+        { "PAUSE & SAVE", "Tap pause to save. Leaving saves too." } };
     int n = help_page, i, len;
-    float t = DG_GetTicksMs() / 1000.0f, w = sinf(t * 2.2f), cy = -0.2f, y = 0.3f, a, d;
+    float t = DG_GetTicksMs() / 1000.0f, w = sinf(t * 2.2f), cy = -0.27f, y = 0.17f, a, d, size = fmaxf(0.085f, CapSize(12));
     uint32_t screen = RGB(28, 8, 6), hot = RGB(255, 140, 50), dim = RGB(110, 60, 40);
     const char *s;
 
     if (n < 1 || n > HELP_PAGES) return;
-    Clear(RGB(16, 0, 0));
-    Label(0, -0.76f, 0.11f, 1.05f, page[n - 1].title, WARM);
+    Clear(0xff000000u);
+    Label(0, -0.73f, 0.11f, 1.2f, page[n - 1].title, WARM);
     switch (n)
     {
       case 1: case 2:
@@ -1589,13 +1641,13 @@ static void DrawHelp(void)
         Finger(0.1f, cy + 0.2f - (w > 0 ? 0.08f : 0), w > 0);
         break;
     }
-    for (s = page[n - 1].text; *s; s += len, y += 0.125f)
+    for (s = page[n - 1].text; *s; s += len, y += size * 1.4f)
     {
         while (*s == ' ') s++;
-        len = WrapLine(s, 22);
-        Text(0, y, 0.085f, 1.55f, s, len, WARM);
+        len = WrapLine(s, size, 2 * sqrtf(1 - (y + size) * (y + size)) - 0.12f);
+        Text(0, y, size, 1.9f, s, len, WARM);
     }
-    Label(0, 0.82f, 0.09f, 0.6f, n == HELP_PAGES ? help_first_run ? "PLAY" : "DONE" : help_first_run ? "SKIP" : "< BACK", n == HELP_PAGES ? WARM : DULL);
+    Label(0, 0.8f, 0.09f, 0.8f, n == HELP_PAGES ? help_first_run ? "PLAY" : "DONE" : help_first_run ? "SKIP" : "< BACK", n == HELP_PAGES ? WARM : DULL);
     for (i = -1; i <= 1; i += 2)                        // previous and next
         if (i > 0 || n > 1)
         {
@@ -1618,11 +1670,12 @@ void Watch_Present(const uint8_t *src, const uint32_t *pal)
     if (cv_w > 4096) cv_w = 4096;
     cv_r = (cv_w < cv_h ? cv_w : cv_h) / 2.0f;
     cv_pal = pal;
+    dp_radius = cv_r / dp_density;
 
     if (gamestate == GS_DEMOSCREEN)
     {
         DrawTitle();
-        if (!menuactive) Outlined(0, 0.64f, 0.09f, 0.95f, "TAP TO START", WARM);
+        if (!menuactive) Outlined(0, 0.62f, 0.09f, 1.35f, "TAP TO START", WARM);
         else
         {
             int x, y;
@@ -1631,12 +1684,12 @@ void Watch_Present(const uint8_t *src, const uint32_t *pal)
         }
     }
     else if (menuactive) { Picture(src, 1, 1); DrawMenu(); }
-    else if (gamestate == GS_INTERMISSION) { Clear(RGB(16, 0, 0)); DrawStats(); }
+    else if (gamestate == GS_INTERMISSION) { Clear(0xff000000u); DrawStats(); }
     else if (gamestate == GS_FINALE)
     {
         int count;
         char *story = Finale_Text(&count);
-        if (story) { Clear(RGB(16, 0, 0)); DrawStory(story, count); }
+        if (story) { Clear(0xff000000u); DrawStory(story, count); }
         else { Picture(src, 1, 1); Picture(src, 0.6f, 0); }         // artwork: show all of it
     }
     else if (Watch_State() & ST_MAP) DrawMap();
@@ -1777,8 +1830,33 @@ void Watch_Start(const char *iwad)
 static atomic_int exit_wanted;
 void Watch_Exit(void) { exit_wanted = 1; }
 
+static atomic_int resume_step;
+void Watch_Resume(void) { resume_step = 1; }
+int Watch_InGame(void)
+{
+    return gamestate == GS_LEVEL && usergame && !demoplayback && players[consoleplayer].playerstate == PST_LIVE;
+}
+
+static void ResumeFrame(void)
+{
+    static uint32_t since;
+    if (resume_step == 1 && gamestate == GS_DEMOSCREEN)
+    {
+        char *name = P_SaveGameFile(AUTOSAVE_SLOT);
+        FILE *f = fopen(name, "rb");
+        resume_step = f ? 2 : 0;
+        since = DG_GetTicksMs();
+        if (!f) return;
+        fclose(f);
+        G_LoadGame(name);
+    }
+    else if (resume_step == 2 && Watch_InGame()) { resume_step = 0; Menu_OpenPause(); }
+    else if (resume_step == 2 && DG_GetTicksMs() - since > 5000) resume_step = 0;
+}
+
 void Watch_Frame(void)
 {
+    ResumeFrame();
     if (atomic_exchange(&pause_wanted, 0)) Menu_OpenPause();
     MapFrame();
     HelpFrame();

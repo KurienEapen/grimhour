@@ -16,18 +16,41 @@
 #include "f_finale.h"
 #include "p_inter.h"
 extern int messageToPrint;
-#define N 450
-static uint32_t frame[N * N], ms = 1;
-static int events[6];
+static int N = 450;                 // screen size; SIZE, DENSITY and FONT in the environment change what watch this is
+static float density = 2, font = 1;
+static uint32_t frame[480 * 480], ms = 1;
+static int events[7];
 void DG_SleepMs(uint32_t n) { ms += n; }
 uint32_t DG_GetTicksMs(void) { return ms; }
 void Platform_Event(int t, int s) { (void)s; events[t]++; }
 uint32_t *Platform_LockFrame(int *w, int *h, int *s) { *w = *h = *s = N; return frame; }
 void Platform_UnlockFrame(void) {}
-static void run(int n) { int16_t a[2 * 1260]; while (n--) { Watch_Frame(); Watch_Mix(a, 1260, 44100); } }
+// Everything written on the last frame: big enough to read, inside the round screen, not on top of each other?
+static struct { char s[48]; float px, x0, y0, x1, y1; int minor; } seen[64];
+static int seen_n, text_bad;
+static void Seen(const char *s, int n, float px, float x0, float y0, float x1, float y1, int minor)
+{
+    if (seen_n == 64) return;
+    snprintf(seen[seen_n].s, 48, "%.*s", n, s);
+    seen[seen_n].px = px; seen[seen_n].x0 = x0; seen[seen_n].y0 = y0; seen[seen_n].x1 = x1; seen[seen_n].y1 = y1; seen[seen_n++].minor = minor;
+}
+static void readable(const char *where)
+{
+    int i, j; float r = N / 2.f;
+    for (i = 0; i < seen_n; i++)
+    {
+        float sp = seen[i].px / .72f / density / font, x = fmaxf(fabsf(seen[i].x0 - r), fabsf(seen[i].x1 - r)), y = fmaxf(fabsf(seen[i].y0 - r), fabsf(seen[i].y1 - r));
+        if (sp < (seen[i].minor ? 9.7f : 11.7f)) { printf("TEXT %s: '%s' is %.1f sp\n", where, seen[i].s, sp); text_bad++; }
+        if (hypotf(x, y) > r + 1) { printf("TEXT %s: '%s' is cut off\n", where, seen[i].s); text_bad++; }
+        for (j = 0; j < i; j++) if (seen[i].x0 < seen[j].x1 && seen[j].x0 < seen[i].x1 && seen[i].y0 < seen[j].y1 && seen[j].y0 < seen[i].y1)
+            { printf("TEXT %s: '%s' on '%s'\n", where, seen[i].s, seen[j].s); text_bad++; }
+    }
+}
+static void run(int n) { int16_t a[2 * 1260]; while (n--) { seen_n = 0; Watch_Frame(); Watch_Mix(a, 1260, 44100); } }
 static void shot(const char *dir, const char *name)
 {
     char p[512]; int i; FILE *f;
+    readable(name);
     snprintf(p, sizeof p, "%s/%s.ppm", dir, name); f = fopen(p, "wb");
     fprintf(f, "P6 %d %d 255\n", N, N);
     for (i = 0; i < N * N; i++)
@@ -40,7 +63,8 @@ static void shot(const char *dir, const char *name)
 }
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } else printf("ok   %s\n", #c); } while (0)
 static void tapat(float x, float y) { Watch_PointerDown(x, y); Watch_PointerUp(x, y, 0); run(12); }
-static void tap(void) { tapat(0, 0); }
+static void tap(void) { tapat(0, -.1f); }
+static void swipe(float x, float y) { int i; Watch_PointerDown(x, y); for (i = 1; i <= 10; i++) Watch_PointerMove(x + .08f * i, y + .01f * i); Watch_PointerUp(x + .8f, y + .1f, 0); run(3); }
 static void ring(float deg)    // drag along the edge from 12 o'clock, clockwise if positive
 {
     int i; float a = -1.5708f;
@@ -101,6 +125,15 @@ int main(int argc, char **argv)
     int fails = 0, i;
     player_t *p = &players[0];
     (void)argc;
+    if (getenv("SIZE")) N = atoi(getenv("SIZE"));
+    if (getenv("FONT")) font = atof(getenv("FONT"));
+    Watch_Display(density, font); watch_text_seen = Seen;
+    if (!strcmp(argv[2], "resume"))     // after "shots": the watch closed the app, and the player returns
+    {
+        Watch_SetControl(CT_HELP_DONE, 1); Watch_SetControl(CT_CAL_DONE, 1); Watch_Resume(); Watch_Start(argv[1]); run(60);
+        CHECK(Watch_InGame() && !strcmp(Menu_Title(), "PAUSED")); i = leveltime; run(30); CHECK(leveltime == i);
+        tap(); run(10); CHECK(Watch_State() == ST_PLAYING && leveltime > i); return fails;
+    }
     Watch_Start(argv[1]); Watch_SetControl(CT_CAL_DONE, 1); Watch_SetControl(CT_HELP_DONE, 1);
     if (!strcmp(argv[2], "map"))
     {
@@ -123,10 +156,11 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     ring(-50); CHECK(Menu_Selected() == 0 && !strcmp(Menu_Text(1), "HOW TO PLAY")); tapat(0, .5f);
     for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); if (i < 8) tapat(.8f, -.2f); }     // help pages
     CHECK(Menu_Selected() == 1 && gamestate == GS_DEMOSCREEN); tapat(-.8f, -.2f); Watch_PointerDown(.4f, 0); Watch_PointerUp(-.4f, 0, 0); run(3); tapat(0, .82f);
+    events[EV_BACK] = 0; swipe(-.4f, 0); CHECK(events[EV_BACK] == 1); swipe(-.95f, .1f); CHECK(events[EV_BACK] == 2 && Menu_Selected() == 1);
     ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS")); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "END GAME"));
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1); ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "PRIVACY")); tap(); CHECK(events[EV_ABOUT] == 2); shot(o, "55-privacy");
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SOUND")); tap(); shot(o, "4-sound");
-    char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, 0); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, 0); CHECK(!strcmp(v, Menu_Value(0)));
+    char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, -.1f); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, -.1f); CHECK(!strcmp(v, Menu_Value(0)));
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "OPTIONS")); Watch_Back(); run(5); CHECK(!strcmp(Menu_Title(), ""));
     tapat(0, .85f); CHECK(Watch_State() & ST_TITLE); tap(); ring(-50); tap(); CHECK(!strcmp(Menu_Title(), "EPISODE")); shot(o, "5-episode");
     tap(); CHECK(!strcmp(Menu_Title(), "SKILL")); shot(o, "6-skill");
@@ -137,8 +171,8 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     tapat(-.2f, -.85f); shot(o, "18-pause"); CHECK(!strcmp(Menu_Text(Menu_Selected()), "RESUME"));
     ring(76); CHECK(!strcmp(Menu_Text(Menu_Selected()), "CONTROLS")); shot(o, "19-pause-ring"); tap(); CHECK(Watch_State() & ST_CONTROLS);
     CHECK(!strcmp(Menu_Text(0), "CALIBRATE")); ring(24.5f);
-    events[EV_SETTING] = 0; tapat(.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 6 && events[EV_SETTING]); tapat(-.5f, .05f); tapat(-.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 4);
-    Watch_SetMovement(.6f, -.7f); run(2); shot(o, "20-slider"); Watch_SetMovement(0, 0); tapat(0, .55f); CHECK(Menu_Selected() == 2 && Watch_GetControl(CT_TURN_SENS) == 5);
+    events[EV_SETTING] = 0; tapat(.5f, -.1f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 6 && events[EV_SETTING]); tapat(-.5f, -.1f); tapat(-.5f, -.1f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 4);
+    Watch_SetMovement(.6f, -.7f); run(2); shot(o, "20-slider"); Watch_SetMovement(0, 0); tapat(0, .45f); CHECK(Menu_Selected() == 2 && Watch_GetControl(CT_TURN_SENS) == 5);
     ring(101); tapat(0, .46f); CHECK(Menu_Selected() == 7 && !Watch_GetControl(CT_BODY)); tap(); CHECK(Watch_GetControl(CT_BODY)); shot(o, "21-toggle");
     ring(101); CHECK(Menu_Selected() == 11); tap(); CHECK(!Watch_GetControl(CT_BODY) && Watch_GetControl(CT_MOVE_SENS) == 5);
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "PAUSED")); ring(-50); tap(); CHECK(!strcmp(Menu_Title(), "SAVE")); tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "PAUSED"));
@@ -164,6 +198,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     // the map: freezes everything, zooms, drags, recentres, and closes with the X or Back
     for (i = 0; i < numlines; i++) if (i % 5) lines[i].flags |= ML_MAPPED;
     fixed_t hx = p->mo->x, hy = p->mo->y; int lt, hash; mobj_t *imp = P_SpawnMobj(hx, hy, ONFLOORZ, MT_TROOPSHOT); imp->momx = FRACUNIT; imp->target = p->mo;
+    ammo = p->ammo[am_clip]; i = events[EV_BACK]; swipe(-.95f, 0); CHECK(events[EV_BACK] == i + 1 && p->ammo[am_clip] == ammo && p->readyweapon == wp_pistol);     // back, without a shot
     ammo = p->ammo[am_clip]; a = p->mo->angle; tapat(.2f, -.8f); CHECK(Watch_State() == ST_MAP); CHECK(!strcmp(Hud_MapTitle(), "E1M1: Outer Prison")); shot(o, "13-map");
     lt = leveltime; hash = imp->x; Watch_SetMovement(1, 1); Watch_AddYaw(1); run(100);
     CHECK(leveltime == lt && imp->x == hash && p->mo->x == hx && p->mo->y == hy && p->mo->angle == a);
@@ -227,5 +262,6 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     Watch_SetControl(CT_PINCH, 0); p->cheats &= ~CF_GODMODE; run(30); Watch_Pause(); run(3); ring(76); tap();
     Watch_Back(); run(3); Watch_Back(); run(5); CHECK(Watch_State() & ST_PLAYING);
     remove(".savegame/doomsav5.dsg"); Watch_Pause(); run(3); ring(-24.5f); shot(o, "24-exit"); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SAVE & EXIT")); tap(); CHECK(Watch_HasQuit() && fopen(".savegame/doomsav5.dsg", "rb"));
+    printf("unreadable texts: %d\n", text_bad); CHECK(!text_bad);
     printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails); return fails;
 }

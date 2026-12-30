@@ -207,6 +207,9 @@ FN(pointerMove)(JNIEnv *e, jclass c, jfloat x, jfloat y) { (void)e; (void)c; Wat
 FN(pointerUp)(JNIEnv *e, jclass c, jfloat x, jfloat y, jboolean cancelled) { (void)e; (void)c; Watch_PointerUp(x, y, cancelled); }
 FN(setAngles)(JNIEnv *e, jclass c, jfloat p, jfloat r) { (void)e; (void)c; Watch_SetAngles(p, r); }
 FN(accel)(JNIEnv *e, jclass c, jfloat x, jfloat y, jfloat z, jfloat dt) { (void)e; (void)c; Watch_Accel(x, y, z, dt); }
+FN(display)(JNIEnv *e, jclass c, jfloat density, jfloat font) { (void)e; (void)c; Watch_Display(density, font); }
+FN(resume)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Resume(); }
+JNIEXPORT jboolean JNICALL Java_com_grimhour_Engine_inGame(JNIEnv *e, jclass c) { (void)e; (void)c; return Watch_InGame(); }
 FN(pinch)(JNIEnv *e, jclass c, jboolean first, jfloat x1, jfloat y1, jfloat x2, jfloat y2) { (void)e; (void)c; Watch_Pinch(first, x1, y1, x2, y2); }
 FN(pause)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Pause(); }
 FN(setControl)(JNIEnv *e, jclass c, jint i, jint v) { (void)e; (void)c; Watch_SetControl(i, v); }

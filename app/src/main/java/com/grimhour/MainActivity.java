@@ -2,6 +2,7 @@ package com.grimhour;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -17,12 +18,14 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -58,6 +61,7 @@ public class MainActivity extends Activity
         vibrator = getSystemService(Vibrator.class);
         Engine.listener = this;
 
+        getWindow().setBackgroundDrawableResource(android.R.color.black);      // the launch picture is done
         root = new FrameLayout(this);
         SurfaceView view = new SurfaceView(this);
         view.getHolder().addCallback(this);
@@ -70,6 +74,8 @@ public class MainActivity extends Activity
         for (int i = 0; i < Engine.CONTROL_KEYS.length; i++)
             Engine.setControl(i, prefs.getInt(Engine.CONTROL_KEYS[i], Engine.control(i)));
         applyControls();
+        showSizes(getResources().getConfiguration());
+        boolean comeBack = state != null && state.getBoolean("inGame");     // the watch closed us meanwhile
         new Thread(() -> {
             try {
                 String wad = findWad();
@@ -78,6 +84,7 @@ public class MainActivity extends Activity
                     root.removeView(loading);
                     started = true;
                     Engine.setPaused(!resumed, false);
+                    if (comeBack) Engine.resume();
                     Engine.start(getFilesDir().getPath(), wad);
                 });
             } catch (IOException e) {
@@ -126,6 +133,18 @@ public class MainActivity extends Activity
         Engine.setMovement(0, 0);
         if (started) Engine.setPaused(true, true);
     }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putBoolean("inGame", started && Engine.inGame());
+    }
+
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        showSizes(c);
+    }
+
+    private void showSizes(Configuration c) { Engine.display(c.densityDpi / 160f, c.fontScale); }
 
     @Override protected void onDestroy() {
         super.onDestroy();
@@ -251,6 +270,7 @@ public class MainActivity extends Activity
     @Override public void onEngineEvent(int type, int strength) {
         if (type == Engine.EV_QUIT) { runOnUiThread(this::finishAndRemoveTask); return; }
         if (type == Engine.EV_ABOUT) { runOnUiThread(() -> openAbout(strength == 1)); return; }
+        if (type == Engine.EV_BACK) { runOnUiThread(this::onBackPressed); return; }
         if (type == Engine.EV_SETTING) { runOnUiThread(this::saveControls); return; }
         ignoreFlickUntil = SystemClock.uptimeMillis() + 250;        // do not feel our own buzz
         int amp = Math.max(1, strength * 255 / 100);
@@ -299,7 +319,20 @@ public class MainActivity extends Activity
         page.addView(text);
         page.addView(closeButton());
         about = new ScrollView(this);
-        about.setBackgroundColor(0xff100000);
+        about.setBackgroundColor(0xff000000);
+        about.setOnTouchListener(new View.OnTouchListener() {       // swipe right to close
+            private float x, y;
+            private boolean down;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (!down) { x = e.getX(); y = e.getY(); down = true; }
+                float dx = e.getX() - x, dy = Math.abs(e.getY() - y);
+                if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    down = false;
+                    if (e.getActionMasked() == MotionEvent.ACTION_UP && dx > w * 0.2f && dy < dx / 2) closeAbout();
+                }
+                return false;
+            }
+        });
         about.addView(page);
         root.addView(about, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -313,13 +346,17 @@ public class MainActivity extends Activity
         TextView t = label("< BACK");
         int pad = (int) (12 * getResources().getDisplayMetrics().density);
         t.setPadding(pad, pad, pad, pad);
+        t.setMinHeight(4 * pad);                // 48 dp
         t.setOnClickListener(v -> closeAbout());
         return t;
     }
 
     private String asset(String name) {
         try (InputStream in = getAssets().open(name)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            ByteArrayOutputStream all = new ByteArrayOutputStream();    // readAllBytes needs Android 13
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0;) all.write(buf, 0, n);
+            return new String(all.toByteArray(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             return name + " is missing";
         }
@@ -328,7 +365,7 @@ public class MainActivity extends Activity
     private TextView label(String text) {
         TextView t = new TextView(this);
         t.setText(text);
-        t.setTextSize(16);
+        t.setTextSize(13);
         t.setTypeface(getResources().getFont(R.font.bungee));
         t.setTextColor(0xffff9a40);
         t.setGravity(Gravity.CENTER);

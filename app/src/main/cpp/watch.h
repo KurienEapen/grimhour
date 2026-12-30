@@ -3,7 +3,7 @@
 #define WATCH_H
 #include <stdint.h>
 
-enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING, EV_ABOUT };        // Platform_Event types
+enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING, EV_ABOUT, EV_BACK };        // Platform_Event types
 enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16, ST_MAP = 32, ST_PINCH = 64 };
 // Controls: levels 1..10 first, then on/off. Java and the menu in m_menu.c use the same order.
 enum { CT_MOVE_SENS, CT_TURN_SENS, CT_TURN_SPEED, CT_DEAD_ZONE,
@@ -61,6 +61,12 @@ void Watch_Calibrate(void);                                     // engine thread
 void Watch_Back(void);                                          // leave the map or the current menu page
 void Watch_Exit(void);                                          // save progress, then quit
 void Watch_Bezel(int direction);
+void Watch_Display(float density, float font_scale);            // pixels per dp, and the user's font size setting
+int  Watch_InGame(void);                                        // there is progress to come back to
+void Watch_Resume(void);                                        // after the start: reopen the automatic save, paused
+#ifdef HOSTTEST
+extern void (*watch_text_seen)(const char *s, int n, float cap_px, float x0, float y0, float x1, float y1, int minor);
+#endif
 void Watch_SetMovement(float forward, float turn);              // forward -1..1; turn -2..2, > 0 is right
 void Watch_AddYaw(float radians);                               // > 0 is left
 int  Watch_State(void);

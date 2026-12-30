@@ -4,7 +4,7 @@ import android.view.Surface;
 
 /** The native side (jni.c). */
 final class Engine {
-    static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4, EV_ABOUT = 5;
+    static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4, EV_ABOUT = 5, EV_BACK = 6;
     static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16, MAP = 32, PINCH = 64;
     static final int KEY_USE = 0xa2;
     // control settings, in the order of the CT_ enum in watch.h
@@ -36,6 +36,9 @@ final class Engine {
     static native void pinch(boolean first, float x1, float y1, float x2, float y2);
     static native void accel(float x, float y, float z, float dt);
     static native void pause();
+    static native void display(float density, float fontScale);
+    static native void resume();
+    static native boolean inGame();
     static native void setControl(int i, int value);
     static native int control(int i);
     static native void bezel(int direction);

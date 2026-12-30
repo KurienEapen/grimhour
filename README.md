@@ -19,6 +19,7 @@ free [Freedoom](https://freedoom.github.io/) game data, and developed on a Samsu
 | Turn | Tilt the right / left side down |
 | Fire | Touch and hold |
 | Fire, hands-free | Pinch thumb and finger of the watch hand (experimental, off until set up in Controls) |
+| Back or pause | Swipe right from the left edge, or the watch's back button |
 | Doors | Walk into them |
 | Switches, lifts | Tap USE when it appears, or flick your wrist |
 | Change weapon | Circle a finger around the edge, or turn the bezel |

@@ -15,4 +15,5 @@ else()
   find_package(Threads)
   add_executable(hosttest ${CMAKE_CURRENT_SOURCE_DIR}/../../../../hosttest/hosttest.c)
   target_link_libraries(hosttest engine Threads::Threads m)
+  target_compile_definitions(engine PUBLIC HOSTTEST)       # reports every text drawn
 endif()
