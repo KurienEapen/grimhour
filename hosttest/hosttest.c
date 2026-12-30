@@ -46,6 +46,18 @@ static void readable(const char *where)
             { printf("TEXT %s: '%s' on '%s'\n", where, seen[i].s, seen[j].s); text_bad++; }
     }
 }
+static void run(int n);
+// Moving pictures must stay clear of the words: everything around each text is the same on every frame of a cycle.
+static void steady(const char *where)
+{
+    static uint32_t first[480 * 480]; int f, i, x, y; char bad[64] = { 0 };
+    run(1); memcpy(first, frame, sizeof first);
+    for (f = 0; f < 110; f++, run(1))
+        for (i = 0; i < seen_n; i++)
+            for (y = seen[i].y0 - 2; seen[i].s[1] && strcmp(seen[i].s, "USE") && y < seen[i].y1 + 2 && !bad[i]; y++)      // the finger may press USE
+                for (x = seen[i].x0; x < seen[i].x1; x++)
+                    if (frame[y * N + x] != first[y * N + x]) { printf("TEXT %s: the picture touches '%s'\n", where, seen[i].s); text_bad++; bad[i] = 1; break; }
+}
 static void run(int n) { int16_t a[2 * 1260]; while (n--) { seen_n = 0; Watch_Frame(); Watch_Mix(a, 1260, 44100); } }
 static void shot(const char *dir, const char *name)
 {
@@ -154,7 +166,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     tap(); CHECK(Watch_State() & ST_MENU); shot(o, "2-menu");
     events[EV_TICK] = 0; ring(50); CHECK(Menu_Selected() == 2); CHECK(events[EV_TICK] > 0); shot(o, "3-menu-ring");
     ring(-50); CHECK(Menu_Selected() == 0 && !strcmp(Menu_Text(1), "HOW TO PLAY")); tapat(0, .5f);
-    for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); if (i < 8) tapat(.8f, -.2f); }     // help pages
+    for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); steady(n); if (i < 8) tapat(.8f, -.2f); }     // help pages
     CHECK(Menu_Selected() == 1 && gamestate == GS_DEMOSCREEN); tapat(-.8f, -.2f); Watch_PointerDown(.4f, 0); Watch_PointerUp(-.4f, 0, 0); run(3); tapat(0, .82f);
     events[EV_BACK] = 0; swipe(-.4f, 0); CHECK(events[EV_BACK] == 1); swipe(-.95f, .1f); CHECK(events[EV_BACK] == 2 && Menu_Selected() == 1);
     ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS")); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "END GAME"));
@@ -249,7 +261,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     tapat(0, .85f); CHECK((Watch_State() & ST_CONTROLS) && !strcmp(Menu_Title(), "CONTROLS")); CHECK(Watch_GetControl(CT_CAL_DEAD) == 35 || abs(Watch_GetControl(CT_CAL_DEAD) - 35) <= 3);   // cancel restores
     CHECK(!Watch_GetControl(CT_REV_MOVE)); Watch_ResetControls(); CHECK(Watch_GetControl(CT_CAL_DEAD) == 60);
     // pinch to fire: learn the pinch, then shots on pinches only
-    ring(-49); CHECK(!strcmp(Menu_Text(Menu_Selected()), "PINCH TO FIRE") && !strcmp(Menu_Value(Menu_Selected()), "OFF")); tap(); CHECK(Watch_State() & ST_PINCH); shot(o, "50-pinch-intro");
+    ring(-49); CHECK(!strcmp(Menu_Text(Menu_Selected()), "PINCH TO FIRE") && !strcmp(Menu_Value(Menu_Selected()), "OFF")); tap(); CHECK(Watch_State() & ST_PINCH); shot(o, "50-pinch-intro"); steady("pinch intro");
     tapat(0, .45f); feel(1.5f, .2f, 1, 0); run(1); shot(o, "51-pinch-still"); feel(1.5f, .2f, 1, 0); for (i = 0; i < 5; i++) { feel(.6f, .5f, 1, 2.2f + i * .3f); if (i == 2) { run(1); shot(o, "52-pinch-learn"); } }
     feel(.3f, 0, 1, 0); feel(.16f, 0, 1, 2.6f); run(1); shot(o, "53-pinch-try"); CHECK(Watch_State() & ST_PINCH); tapat(.4f, .55f);
     CHECK(Watch_GetControl(CT_PINCH) && (Watch_State() & ST_CONTROLS)); printf("pinch level %d\n", Watch_GetControl(CT_PINCH_LEVEL)); CHECK(!strcmp(Menu_Value(Menu_Selected()), "ON")); shot(o, "54-pinch-on");

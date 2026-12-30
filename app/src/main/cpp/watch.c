@@ -1550,7 +1550,7 @@ static void WatchShape(float cy, float size, float pitch, float roll, uint32_t s
     for (k = -1; k <= 1; k += 2)
     {
         PROJECT(strap[0], -0.55f, k * 0.7f, 0); PROJECT(strap[1], 0.55f, k * 0.7f, 0);
-        PROJECT(strap[2], 0.42f, k * 1.45f, 0.25f); PROJECT(strap[3], -0.42f, k * 1.45f, 0.25f);
+        PROJECT(strap[2], 0.42f, k * 1.3f, 0.25f); PROJECT(strap[3], -0.42f, k * 1.3f, 0.25f);
         Poly(strap, 4, cy, size, RGB(75, 45, 35), RGB(55, 30, 24));
     }
     for (i = 0; i < 24; i++)
@@ -1585,10 +1585,10 @@ static void DrawHelp(void)
     switch (n)
     {
       case 1: case 2:
-        WatchShape(cy, 0.23f, n == 1 ? w * 0.75f : 0, n == 2 ? -w * 0.75f : 0, screen);
+        WatchShape(cy - 0.02f, 0.2f, n == 1 ? w * 0.75f : 0, n == 2 ? -w * 0.75f : 0, screen);
         for (i = -1; i <= 1; i += 2)
         {
-            float ax = n == 2 ? i : 0, ay = n == 1 ? -i : 0, r0 = n == 1 ? 0.3f : 0.42f;
+            float ax = n == 2 ? i : 0, ay = n == 1 ? -i : 0, r0 = n == 1 ? 0.26f : 0.42f;
             float head[3][2] = { { ax * (r0 + 0.12f), ay * (r0 + 0.12f) }, { ax * r0 - ay * 0.1f, ay * r0 + ax * 0.1f },
                                  { ax * r0 + ay * 0.1f, ay * r0 - ax * 0.1f } };
             uint32_t c = w * i > 0.35f ? hot : dim;
