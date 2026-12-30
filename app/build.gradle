@@ -1,0 +1,20 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.wristdoom'
+    compileSdk 34
+    ndkVersion '27.2.12479018'
+    defaultConfig {
+        applicationId 'com.wristdoom'
+        minSdk 30
+        targetSdk 34
+        versionCode 5
+        versionName '1.4'
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }   // the Watch 4 runs 32-bit apps
+    }
+    // a throwaway key kept with the project, so builds from any machine can update each other
+    signingConfigs { debug { storeFile file('sideload.keystore') } }
+    buildTypes { release { signingConfig signingConfigs.debug } }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    compileOptions { sourceCompatibility 17; targetCompatibility 17 }
+}
+dependencies { testImplementation 'junit:junit:4.13.2' }

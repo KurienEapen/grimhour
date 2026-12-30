@@ -1,0 +1,1159 @@
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "doomdef.h"
+#include "doomstat.h"
+#include "doomkeys.h"
+#include "doomgeneric.h"
+#include "d_main.h"
+#include "g_game.h"
+#include "hu_stuff.h"
+#include "i_sound.h"
+#include "i_system.h"
+#include "i_swap.h"
+#include "m_controls.h"
+#include "m_menu.h"
+#include "p_local.h"
+#include "r_main.h"
+#include "sounds.h"
+#include "v_video.h"
+#include "w_wad.h"
+#include "z_zone.h"
+#include "watch.h"
+#include "third_party/bungee.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include "third_party/stb_truetype.h"
+
+extern int messageToPrint, screenblocks;
+extern boolean messageNeedsInput;
+extern int pagetic;
+extern wbstartstruct_t wminfo;
+
+static atomic_int quit_flag;
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ---------------------------------------------------------------- input
+
+#define QSIZE 64
+#define MIN_HOLD_MS 70      // two tics: a shorter tap could vanish between ticcmds
+static struct { uint8_t down, key; } queue[QSIZE];
+static unsigned q_head, q_tail;
+static uint32_t down_at[256];
+static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void Watch_Key(int pressed, int key)
+{
+    pthread_mutex_lock(&q_lock);
+    if (q_tail - q_head < QSIZE)
+    {
+        queue[q_tail % QSIZE].down = pressed;
+        queue[q_tail % QSIZE].key = key;
+        q_tail++;
+    }
+    pthread_mutex_unlock(&q_lock);
+}
+
+void Watch_TapKey(int key) { Watch_Key(1, key); Watch_Key(0, key); }
+
+int DG_GetKey(int *pressed, unsigned char *key)
+{
+    int got = 0;
+    pthread_mutex_lock(&q_lock);
+    if (q_head != q_tail)
+    {
+        int d = queue[q_head % QSIZE].down, k = queue[q_head % QSIZE].key;
+        uint32_t now = DG_GetTicksMs();
+        if (d || menuactive || now - down_at[k] >= MIN_HOLD_MS)
+        {
+            if (d) down_at[k] = now;
+            *pressed = d;
+            *key = k;
+            q_head++;
+            got = 1;
+        }
+    }
+    pthread_mutex_unlock(&q_lock);
+    return got;
+}
+
+// Calibration steps, in order
+enum { CAL_NONE, CAL_INTRO, CAL_STILL, CAL_FORWARD, CAL_BACK, CAL_LEFT, CAL_RIGHT, CAL_CENTRE, CAL_TRY };
+static atomic_int cal_step;
+enum { CAL_OK = 1, CAL_CANCEL, CAL_REDO };
+static atomic_int cal_request;              // from the finger to the engine thread
+
+int Watch_State(void)
+{
+    int s = 0;
+    if (menuactive) s |= ST_MENU | (cal_step == CAL_NONE ? Menu_IsControls() ? ST_CONTROLS : 0
+                                    : cal_step == CAL_TRY ? ST_CONTROLS : ST_CALIBRATING);
+    else if (gamestate == GS_DEMOSCREEN) s |= ST_TITLE;
+    if (gamestate == GS_LEVEL && usergame && !demoplayback && !menuactive) s |= ST_PLAYING;
+    return s;
+}
+
+// ---- touch; UI thread only
+
+#define RING 0.80f                          // touches beyond this are on the edge ring
+#define RING_STEP 0.42f                     // 24 degrees per step
+static enum { P_NONE, P_HOLD, P_RING, P_MENU } ptr;
+static float ptr_x, ptr_y, ring_angle, ring_acc;
+static int held_key, ring_used, system_ring;
+static atomic_int skip_stats;
+
+static void Step(int dir)
+{
+    if (cal_step) return;
+    if (menuactive) Watch_TapKey(dir > 0 ? KEY_DOWNARROW : KEY_UPARROW);
+    else Watch_TapKey(dir > 0 ? key_nextweapon : key_prevweapon);
+}
+
+// The physical bezel, or the touch bezel when it is switched on in the watch's settings.
+void Watch_Bezel(int dir)
+{
+    if (ptr == P_RING) system_ring = ring_used = 1;     // the system is tracking this finger too
+    Step(dir);
+}
+
+// The nearest visible item before or after item i, or -1. Does not wrap.
+static int Neighbour(int i, int dir)
+{
+    int n = Menu_Count();
+    for (i += dir; i >= 0 && i < n; i += dir)
+        if (Menu_Status(i) != -1) return i;
+    return -1;
+}
+
+static atomic_int pause_wanted;
+void Watch_Pause(void) { pause_wanted = 1; }
+
+// ---- control settings, kept by the platform between runs
+#define CONTROL_DEFAULTS { 5, 5, 5, 5, 0, 0, 0, 1, 1, 60, 180, 180, 180, 180, 0 }
+static const int control_default[CT_ALL] = CONTROL_DEFAULTS;
+static atomic_int control[CT_ALL] = CONTROL_DEFAULTS;
+static atomic_int controls_changed;
+
+int Watch_GetControl(int i) { return i >= 0 && i < CT_ALL ? control[i] : 0; }
+void Watch_SetControl(int i, int v)
+{
+    int cal = i >= CT_CAL_DEAD && i < CT_CAL_DONE;
+    int lo = cal ? 10 : i < CT_TOGGLES, hi = cal ? 900 : i < CT_TOGGLES ? 10 : 1;
+    if (i < 0 || i >= CT_ALL) return;
+    control[i] = v < lo ? lo : v > hi ? hi : v;
+    controls_changed = 1;
+}
+void Watch_ResetControls(void)
+{
+    int i;
+    for (i = 0; i < CT_CAL_DONE; i++) Watch_SetControl(i, control_default[i]);
+}
+
+void Watch_Back(void)
+{
+    if (cal_step) { cal_request = CAL_CANCEL; return; }
+    if (menuactive) Watch_TapKey(!messageToPrint && Menu_HasParent() ? KEY_BACKSPACE : KEY_ESCAPE);
+}
+
+static int InUseButton(float x, float y) { return fabsf(x) < 0.42f && y > 0.6f; }
+static int InPauseButton(float x, float y) { return fabsf(x) < 0.32f && y < -0.7f; }
+
+static void MenuTap(float x, float y)
+{
+    if (cal_step)
+    {
+        cal_request = y > 0.68f && cal_step != CAL_TRY ? CAL_CANCEL : cal_step == CAL_TRY && x < 0 ? CAL_REDO : CAL_OK;
+        return;
+    }
+
+    int sel = Menu_Selected(), slider = Menu_Status(sel) == 2;
+    int dir = y < (slider ? -0.42f : -0.27f) ? -1 : y > 0.27f ? 1 : 0;
+
+    if (messageToPrint)
+        Watch_TapKey(!messageNeedsInput ? KEY_ENTER : x < 0 ? KEY_ESCAPE : key_menu_confirm);
+    else if (y > 0.68f) Watch_Back();
+    else if (dir && Neighbour(sel, dir) >= 0)
+    {
+        int to = Neighbour(sel, dir);
+        Step(dir);                                      // tapping a neighbour picks it
+        if (Menu_Status(to) == 1 && !Menu_IsControls()) Watch_TapKey(KEY_ENTER);
+    }
+    else if (slider) Watch_TapKey(x < 0 ? KEY_LEFTARROW : KEY_RIGHTARROW);
+    else if (!dir) Watch_TapKey(KEY_ENTER);
+}
+
+static void Tap(float x, float y)
+{
+    if (menuactive) MenuTap(x, y);
+    else if (Watch_State() & ST_PLAYING)
+        // the use button works even when it is not shown, for finding secrets
+        Watch_TapKey(InUseButton(x, y) || players[consoleplayer].playerstate == PST_DEAD ? KEY_USE : KEY_FIRE);
+    else if (gamestate == GS_DEMOSCREEN || demoplayback) Watch_TapKey(KEY_ESCAPE);  // open the menu
+    else if (gamestate == GS_INTERMISSION) skip_stats = 1;
+    else Watch_TapKey(KEY_USE);
+}
+
+void Watch_PointerDown(float x, float y)
+{
+    ptr_x = x;
+    ptr_y = y;
+    ring_used = 0;
+    if (x * x + y * y > RING * RING || ((Watch_State() & ST_PLAYING) && (InPauseButton(x, y) || InUseButton(x, y))))
+    {
+        ptr = P_RING;
+        ring_angle = atan2f(y, x);
+        ring_acc = 0;
+    }
+    else if (Watch_State() & ST_PLAYING)
+    {
+        ptr = P_HOLD;
+        held_key = players[consoleplayer].playerstate == PST_DEAD ? KEY_USE : KEY_FIRE;
+        Watch_Key(1, held_key);
+    }
+    else ptr = P_MENU;
+}
+
+void Watch_PointerMove(float x, float y)
+{
+    float a, d;
+    // near the centre the angle is meaningless
+    if (ptr != P_RING || system_ring || x * x + y * y < 0.16f) return;
+    a = atan2f(y, x);
+    d = a - ring_angle;
+    if (d > (float)M_PI) d -= 2 * (float)M_PI;
+    if (d < -(float)M_PI) d += 2 * (float)M_PI;
+    ring_angle = a;
+    ring_acc += d;
+    for (; ring_acc >= RING_STEP; ring_acc -= RING_STEP) { Step(1); ring_used = 1; }
+    for (; ring_acc <= -RING_STEP; ring_acc += RING_STEP) { Step(-1); ring_used = 1; }
+}
+
+void Watch_PointerUp(float x, float y, int cancelled)
+{
+    float dx = x - ptr_x, dy = y - ptr_y;
+    int was = ptr;
+
+    ptr = P_NONE;
+    if (was == P_HOLD) Watch_Key(0, held_key);
+    if (was == P_HOLD || was == P_NONE || cancelled || ring_used) return;
+    if (fabsf(dx) < 0.2f && fabsf(dy) < 0.2f)
+    {
+        if ((Watch_State() & ST_PLAYING) && InPauseButton(ptr_x, ptr_y)) Watch_Pause();
+        else Tap(ptr_x, ptr_y);
+    }
+    else if (was == P_MENU && menuactive && !messageToPrint)
+    {
+        if (fabsf(dy) > fabsf(dx)) Step(dy < 0 ? 1 : -1);   // the list follows the finger
+        else if (Menu_Status(Menu_Selected()) == 2) Watch_TapKey(dx < 0 ? KEY_LEFTARROW : KEY_RIGHTARROW);
+    }
+}
+
+static _Atomic float move_forward, move_turn;
+static atomic_int yaw_units;
+
+void Watch_SetMovement(float f, float t) { move_forward = f; move_turn = t; }
+void Watch_AddYaw(float rad) { atomic_fetch_add(&yaw_units, (int)(rad * 65536.0f / 6.2831853f)); }
+
+void Watch_AddMovement(int *forward, short *angleturn)
+{
+    int yaw = atomic_exchange(&yaw_units, 0);
+    if (!(Watch_State() & ST_PLAYING)) return;
+    *forward += (int)(clampf(move_forward, -1, 1) * 50);            // 50 = running
+    *angleturn += (short)clampf(yaw - clampf(move_turn, -2, 2) * 1150, -8000, 8000);
+}
+
+// ---------------------------------------------------------------- calibration
+
+static _Atomic float raw_pitch, raw_roll;       // degrees, as the watch lies in the world
+static atomic_int raw_seen;
+static float cal_pitch, cal_roll;               // now, relative to the measured rest position
+static float cal_dead, cal_rest[2], cal_peak[CAL_TRY], cal_progress;
+static float cal_lo[2], cal_hi[2], cal_sum[2], cal_hold;
+static int cal_n, cal_shaky, cal_wrong, cal_first_run, cal_backup[CT_ALL];
+static uint32_t cal_since;
+
+void Watch_SetAngles(float pitch, float roll) { raw_pitch = pitch; raw_roll = roll; raw_seen = 1; }
+
+static float Wrap(float d) { return d > 180 ? d - 360 : d < -180 ? d + 360 : d; }
+
+static void CalGo(int step)
+{
+    cal_step = step;
+    cal_since = DG_GetTicksMs();
+    cal_progress = 0;
+    cal_n = 0;
+    cal_wrong = 0;
+}
+
+void Watch_Calibrate(void)
+{
+    int i;
+    for (i = 0; i < CT_ALL; i++) cal_backup[i] = control[i];
+    cal_request = 0;
+    cal_first_run = !control[CT_CAL_DONE];
+    cal_shaky = 0;
+    raw_seen = 0;
+    move_forward = move_turn = 0;
+    CalGo(CAL_INTRO);
+}
+
+static void CalApply(void)
+{
+    // full speed comes a little before the comfortable limit
+#define RANGE(peak) (int)(10 * clampf(fabsf(peak) * 0.85f - cal_dead, 4, 60))
+    int fwd = cal_peak[CAL_FORWARD] > 0, right = cal_peak[CAL_RIGHT] > 0, i;
+    for (i = 0; i < CT_TOGGLES; i++) if (i != CT_TURN_SPEED) Watch_SetControl(i, 5);
+    Watch_SetControl(CT_REV_MOVE, !fwd);        // whatever felt like forward is forward
+    Watch_SetControl(CT_REV_TURN, !right);
+    Watch_SetControl(CT_CAL_DEAD, (int)(cal_dead * 10));
+    Watch_SetControl(CT_CAL_FAR, RANGE(cal_peak[fwd ? CAL_FORWARD : CAL_BACK]));
+    Watch_SetControl(CT_CAL_NEAR, RANGE(cal_peak[fwd ? CAL_BACK : CAL_FORWARD]));
+    Watch_SetControl(CT_CAL_RIGHT, RANGE(cal_peak[right ? CAL_RIGHT : CAL_LEFT]));
+    Watch_SetControl(CT_CAL_LEFT, RANGE(cal_peak[right ? CAL_LEFT : CAL_RIGHT]));
+}
+
+static void CalFinish(void)
+{
+    Watch_SetControl(CT_CAL_DONE, 1);           // done or declined: do not offer it again
+    move_forward = move_turn = 0;
+    CalGo(CAL_NONE);
+    if (cal_first_run) Menu_Close();
+}
+
+static void CalFrame(void)
+{
+    uint32_t now = DG_GetTicksMs();
+    int step = cal_step, ask = atomic_exchange(&cal_request, 0), i;
+    float t = (now - cal_since) / 1000.0f, v, other, was;
+
+    if (!step)
+    {
+        if (!control[CT_CAL_DONE] && (Watch_State() & ST_PLAYING) && leveltime > TICRATE) Menu_OpenCalibration();
+        return;
+    }
+    if (ask == CAL_CANCEL)
+    {
+        for (i = 0; i < CT_ALL; i++) Watch_SetControl(i, cal_backup[i]);
+        CalFinish();
+        return;
+    }
+    cal_pitch = Wrap(raw_pitch - cal_rest[0]);
+    cal_roll = Wrap(raw_roll - cal_rest[1]);
+
+    switch (step)
+    {
+      case CAL_INTRO:
+        if (ask) CalGo(CAL_STILL);
+        break;
+
+      case CAL_STILL:                           // rest position and natural wobble
+        if (!raw_seen || t < 0.6f) break;       // let the tap's shake settle
+        if (!cal_n++)
+        {
+            cal_rest[0] = raw_pitch; cal_rest[1] = raw_roll;
+            for (i = 0; i < 2; i++) cal_lo[i] = cal_hi[i] = cal_sum[i] = 0;
+            break;
+        }
+        cal_progress = clampf((t - 0.6f) / 2.4f, 0, 1);
+        for (i = 0; i < 2; i++)
+        {
+            v = i ? cal_roll : cal_pitch;
+            if (v < cal_lo[i]) cal_lo[i] = v;
+            if (v > cal_hi[i]) cal_hi[i] = v;
+            cal_sum[i] += v;
+        }
+        v = fmaxf(cal_hi[0] - cal_lo[0], cal_hi[1] - cal_lo[1]);
+        if (v > 12) { cal_shaky = 1; CalGo(CAL_STILL); break; }
+        if (cal_progress < 1) break;
+        for (i = 0; i < 2; i++) cal_rest[i] = Wrap(cal_rest[i] + cal_sum[i] / (cal_n - 1));
+        cal_dead = clampf(2.5f + v, 3, 10);
+        cal_shaky = 0;
+        CalGo(CAL_FORWARD);
+        Platform_Event(EV_TICK, 0);
+        break;
+
+      case CAL_FORWARD: case CAL_BACK: case CAL_LEFT: case CAL_RIGHT:
+        v = step <= CAL_BACK ? cal_pitch : cal_roll;
+        other = step <= CAL_BACK ? cal_roll : cal_pitch;
+        was = step == CAL_BACK || step == CAL_RIGHT ? cal_peak[step - 1] : 0;   // must be the opposite way
+        cal_wrong = t > 1.5f && was * v > 0 && fabsf(v) > cal_dead + 6;
+        if (fabsf(v) < cal_dead + 6 || fabsf(v) < fabsf(other) || was * v > 0 || !cal_n || fabsf(v - cal_hold) > fmaxf(3, cal_dead))    // allow for their wobble
+        {
+            cal_n = 1;                          // not there yet, or still moving
+            cal_hold = cal_sum[0] = v;
+            cal_since = cal_wrong ? cal_since : now;
+            if (was * v > 0) cal_since = now - (uint32_t)(t * 1000);
+            cal_progress = 0;
+            break;
+        }
+        cal_sum[0] += v;
+        cal_n++;
+        cal_progress = clampf(t / 0.8f, 0, 1);
+        if (cal_progress < 1) break;
+        cal_peak[step] = cal_sum[0] / cal_n;
+        CalGo(step + 1);
+        Platform_Event(EV_TICK, 0);
+        break;
+
+      case CAL_CENTRE:
+        if (fabsf(cal_pitch) > cal_dead + 3 || fabsf(cal_roll) > cal_dead + 3) cal_since = now;
+        else if ((cal_progress = clampf(t / 0.7f, 0, 1)) >= 1)
+        {
+            CalApply();
+            CalGo(CAL_TRY);
+            Platform_Event(EV_TICK, 0);
+        }
+        break;
+
+      case CAL_TRY:                             // the platform now steers with the new settings
+        if (ask == CAL_REDO) { move_forward = move_turn = 0; raw_seen = 0; CalGo(CAL_INTRO); }
+        else if (ask) CalFinish();
+        break;
+    }
+}
+
+// ---------------------------------------------------------------- doors and switches
+
+static int show_use;
+static line_t *facing;
+
+static int IsDoor(int special)
+{
+    return special == 1 || (special >= 26 && special <= 28) || (special >= 31 && special <= 34)
+        || special == 117 || special == 118;
+}
+
+static int IsSwitch(int special)        // the cases P_UseSpecialLine handles, doors aside
+{
+    static const uint8_t list[] = { 7, 9, 11, 14, 15, 18, 20, 21, 23, 29, 41, 42, 43, 45, 49, 50, 51, 55,
+        60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 99, 101, 102, 103, 111, 112, 113, 114, 115, 116,
+        122, 123, 127, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140 };
+    return special && memchr(list, special, sizeof list) != NULL;
+}
+
+// Follows PTR_UseTraverse, but only looks.
+static boolean LookTraverse(intercept_t *in)
+{
+    line_t *l = in->d.line;
+    mobj_t *mo = players[consoleplayer].mo;
+    if (!l->special)
+    {
+        P_LineOpening(l);
+        return openrange > 0;
+    }
+    if (P_PointOnLineSide(mo->x, mo->y, l) == 0) facing = l;
+    return false;
+}
+
+static void DoorsFrame(void)
+{
+    static uint32_t next_try;
+    player_t *p = &players[consoleplayer];
+    uint32_t now = DG_GetTicksMs();
+    int a, door;
+
+    show_use = 0;
+    facing = NULL;
+    if (!(Watch_State() & ST_PLAYING) || p->playerstate != PST_LIVE || !p->mo) return;
+    a = p->mo->angle >> ANGLETOFINESHIFT;
+    P_PathTraverse(p->mo->x, p->mo->y, p->mo->x + (USERANGE >> FRACBITS) * finecosine[a],
+                   p->mo->y + (USERANGE >> FRACBITS) * finesine[a], PT_ADDLINES, LookTraverse);
+    if (!facing || (facing->flags & ML_SECRET)) return;     // do not give secrets away
+    door = IsDoor(facing->special);
+    if (door)
+    {
+        sector_t *s = facing->backsector;
+        // leave it alone while it moves or stands open: using it again would shut it
+        if (!s || s->specialdata || s->ceilingheight - s->floorheight >= p->mo->height) return;
+        if (control[CT_AUTO_DOORS] && move_forward > 0.05f && (int)(now - next_try) >= 0)
+        {
+            Watch_TapKey(KEY_USE);
+            next_try = now + 1500;                          // a locked door says so, but not constantly
+        }
+    }
+    show_use = door || IsSwitch(facing->special);
+}
+
+// ---------------------------------------------------------------- health effects
+
+#define LOW_HEALTH 40
+static float hurt_glow, beat_glow, beat_phase;
+static uint32_t effects_last;
+static atomic_int thump_pos = -1;
+
+static void EffectsFrame(void)
+{
+    static int last_health, last_playing, last_item;
+    int playing = Watch_State() & ST_PLAYING, health = players[consoleplayer].health;
+    uint32_t now = DG_GetTicksMs();
+    float dt = clampf((now - effects_last) / 1000.0f, 0, 0.2f);
+
+    effects_last = now;
+    hurt_glow = clampf(hurt_glow - dt * 1.6f, 0, 1);
+    beat_glow = clampf(beat_glow - dt * 2.5f, 0, 1);
+    if (playing && last_playing && health < last_health)
+    {
+        int lost = last_health - health;
+        hurt_glow = clampf(hurt_glow + 0.4f + lost / 40.0f, 0, 1);
+        Platform_Event(EV_HURT, (int)clampf(30 + lost * 2, 0, 100));
+    }
+    if (playing && health > 0 && health <= LOW_HEALTH)
+    {
+        // a heartbeat that quickens from 60 to 140 a minute as health runs out
+        float danger = 1 - (float)health / LOW_HEALTH;
+        beat_phase += dt * (60 + 80 * danger) / 60;
+        if (beat_phase >= 1)
+        {
+            beat_phase = fmodf(beat_phase, 1);
+            beat_glow = 0.55f + 0.45f * danger;
+            thump_pos = 0;
+            Platform_Event(EV_BEAT, (int)(40 + 60 * danger));
+        }
+    }
+    else beat_phase = 0.9f;
+    if (menuactive && Menu_Selected() != last_item) Platform_Event(EV_TICK, 0);
+    last_item = Menu_Selected();
+    last_health = health;
+    last_playing = playing;
+}
+
+// ---------------------------------------------------------------- drawing
+
+static uint32_t Tint(uint32_t c, int a)     // blend towards blood red, a = 0..255
+{
+    int r = c & 255, g = (c >> 8) & 255, b = (c >> 16) & 255;
+    r += (190 - r) * a >> 8;
+    g -= g * a >> 8;
+    b -= b * a >> 8;
+    return 0xff000000u | b << 16 | g << 8 | r;
+}
+
+// ---- drawing at the watch's own resolution, on top of the scaled game picture
+
+static uint32_t *cv;                        // canvas
+static int cv_w, cv_h, cv_stride;
+static float cv_r;                          // radius; layout below is in units of it, from the centre
+static const uint32_t *cv_pal;
+enum { WARM, DULL, ALERT, SHADOW };
+
+#define RGB(r, g, b) (0xff000000u | (uint32_t)(b) << 16 | (g) << 8 | (r))
+#define CREAM RGB(255, 226, 150)
+
+static void Blend(int x, int y, uint32_t c, int a)          // a = 0..255
+{
+    uint32_t *p, o;
+    if (x < 0 || x >= cv_w || y < 0 || y >= cv_h || a <= 0) return;
+    p = &cv[y * cv_stride + x];
+    if (a >= 255) { *p = c; return; }
+    o = *p;
+    a += a >> 7;
+    *p = 0xff000000u | ((((c & 0xff00ff) * a + (o & 0xff00ff) * (256 - a)) >> 8) & 0xff00ff)
+       | ((((c & 0xff00) * a + (o & 0xff00) * (256 - a)) >> 8) & 0xff00);
+}
+
+// Molten metal: light at the top of the letters, deep orange at the bottom. t = 0..1
+static uint32_t Shade(int style, float t)
+{
+    int r = 255, g = (int)(228 - 128 * t), b = (int)(130 - 95 * t);
+    if (style == SHADOW) return 0xff000000u;
+    if (style == ALERT) return RGB(255, (int)(110 - 80 * t), (int)(90 - 70 * t));
+    if (style == DULL) { r = 190; g = (int)(165 - 85 * t); b = (int)(120 - 75 * t); }
+    return RGB(r, g, b);
+}
+
+static stbtt_fontinfo font;
+static float font_cap;                                      // height of a capital, font units
+typedef struct { int ch, px, w, h, x, y; unsigned char *bits; } glyph_t;
+
+static glyph_t *Glyph(int ch, int px)                       // px = capital height in pixels
+{
+    static glyph_t cache[1024];
+    glyph_t *g = &cache[(ch * 131 + px * 7919) & 1023];
+    if (g->ch != ch || g->px != px)
+    {
+        float s = px / font_cap;
+        if (g->bits) stbtt_FreeBitmap(g->bits, NULL);
+        g->bits = stbtt_GetCodepointBitmap(&font, s, s, ch, &g->w, &g->h, &g->x, &g->y);
+        g->ch = ch;
+        g->px = px;
+    }
+    return g;
+}
+
+static float Advance(int ch)                                // in capital heights
+{
+    int adv, lsb;
+    stbtt_GetCodepointHMetrics(&font, ch, &adv, &lsb);
+    return adv / font_cap;
+}
+
+static int Upper(int c) { return c == '\n' ? ' ' : c >= 'a' && c <= 'z' ? c - 32 : (unsigned char)c; }
+
+// Centred on (cx, cy); capitals are `size` tall unless that would exceed width.
+static void Text(float cx, float cy, float size, float width, const char *s, int len, int style)
+{
+    float w = 0, pen;
+    int i, px, x, y, top;
+
+    if (!font_cap)
+    {
+        int x0, y0, x1, y1;
+        stbtt_InitFont(&font, bungee_ttf, 0);
+        stbtt_GetCodepointBox(&font, 'H', &x0, &y0, &x1, &y1);
+        font_cap = y1;
+    }
+    for (i = 0; i < len && s[i]; i++) w += Advance(Upper(s[i]));
+    if (w <= 0) return;
+    if (w * size > width) size = width / w;
+    px = (int)(size * cv_r + 0.5f);
+    if (px < 6) px = 6;
+    pen = cv_w / 2.0f + cx * cv_r - w * px / 2;
+    top = (int)(cv_h / 2.0f + cy * cv_r - px / 2.0f);
+    for (i = 0; i < len && s[i]; i++)
+    {
+        glyph_t *g = Glyph(Upper(s[i]), px);
+        for (y = 0; g->bits && y < g->h; y++)
+        {
+            int oy = px + g->y + y;                         // from the top of the capitals
+            uint32_t c = Shade(style, clampf((float)oy / px, 0, 1));
+            for (x = 0; x < g->w; x++) Blend((int)pen + g->x + x, top + oy, c, g->bits[y * g->w + x]);
+        }
+        pen += Advance(Upper(s[i])) * px;
+    }
+}
+static void Label(float cx, float cy, float size, float width, const char *s, int style)
+{
+    Text(cx, cy, size, width, s, strlen(s), style);
+}
+
+static void Outlined(float cx, float cy, float size, float width, const char *s, int style)
+{
+    float d = 0.013f;
+    Label(cx - d, cy - d, size, width, s, SHADOW);
+    Label(cx + d, cy - d, size, width, s, SHADOW);
+    Label(cx - d, cy + d, size, width, s, SHADOW);
+    Label(cx + d, cy + d, size, width, s, SHADOW);
+    Label(cx, cy, size, width, s, style);
+}
+
+// A horizontal pill, or a disc when half == r. Smooth edges.
+static void Pill(float cx, float cy, float half, float r, uint32_t c)
+{
+    float px = cv_w / 2.0f + cx * cv_r, py = cv_h / 2.0f + cy * cv_r, R = r * cv_r, H = half * cv_r;
+    int x, y;
+    for (y = (int)(py - R) - 1; y <= py + R + 1; y++)
+        for (x = (int)(px - H) - 1; x <= px + H + 1; x++)
+        {
+            float dx = fabsf(x + 0.5f - px) - (H - R), dy = y + 0.5f - py;
+            float d = sqrtf((dx > 0 ? dx * dx : 0) + dy * dy);
+            Blend(x, y, c, (int)(clampf(R - d + 0.5f, 0, 1) * 255));
+        }
+}
+static void Dot(float cx, float cy, float r, uint32_t c) { Pill(cx, cy, r, r, c); }
+
+static void DrawMessage(void)
+{
+    char *s = Menu_Message(), *end = strstr(s, "\n\npress"), *e;
+    int lines = 1, i;
+    if (!end) end = s + strlen(s);
+    for (e = s; e < end; e++) lines += *e == '\n';
+    for (i = 0; s < end; i++, s = e + 1)
+    {
+        for (e = s; e < end && *e != '\n'; e++) {}
+        Text(0, -0.3f + (i - (lines - 1) / 2.0f) * 0.2f, 0.14f, 1.5f, s, e - s, WARM);
+    }
+    if (messageNeedsInput)
+    {
+        Label(-0.42f, 0.35f, 0.2f, 0.6f, "NO", WARM);
+        Label(0.42f, 0.35f, 0.2f, 0.6f, "YES", WARM);
+    }
+    else Label(0, 0.6f, 0.11f, 1.1f, "TAP TO CLOSE", DULL);
+}
+
+static void Clear(uint32_t c)
+{
+    int x, y;
+    for (y = 0; y < cv_h; y++) for (x = 0; x < cv_w; x++) cv[y * cv_stride + x] = c;
+}
+
+// The rim fills clockwise from the top as a step completes.
+static void ProgressRing(float p)
+{
+    int i;
+    for (i = 0; i < 90; i++)
+    {
+        float a = i / 90.0f * 6.2831853f - 1.5707963f;
+        Dot(cosf(a) * 0.95f, sinf(a) * 0.95f, 0.022f, i < p * 90 ? RGB(255, 140, 50) : RGB(60, 28, 18));
+    }
+}
+
+static void Arrow(float dx, float dy, uint32_t c)       // pointing from the middle to the rim
+{
+    int i;
+    for (i = 0; i <= 60; i++)
+    {
+        float k = i / 60.0f, half = 0.13f * (1 - k), d = 0.32f + 0.14f * k, u;
+        for (u = 0; u <= half; u += 0.005f)
+        {
+            Dot(dx * d - dy * u, dy * d + dx * u, 0.007f, c);
+            Dot(dx * d + dy * u, dy * d - dx * u, 0.007f, c);
+        }
+    }
+}
+
+static void DrawCalibration(void)
+{
+    static const char *name[] = { "", "", "", "TILT FORWARD", "TILT BACK", "TURN LEFT", "TURN RIGHT", "", "" };
+    static const signed char ax[] = { 0, 0, 0, 0, 0, -1, 1 }, ay[] = { 0, 0, 0, -1, 1, 0, 0 };
+    int step = cal_step;
+    float x, y;
+
+    Clear(RGB(16, 0, 0));
+    if (step != CAL_TRY) Label(0, 0.8f, 0.09f, 0.8f, cal_first_run ? "SKIP" : "CANCEL", DULL);
+    if (step == CAL_INTRO)
+    {
+        Label(0, -0.6f, 0.15f, 1.3f, "CALIBRATE", WARM);
+        Label(0, -0.22f, 0.095f, 1.6f, "HOLD YOUR WRIST", DULL);
+        Label(0, -0.06f, 0.095f, 1.6f, "THE WAY YOU PLAY", DULL);
+        Pill(0, 0.32f, 0.5f, 0.15f, RGB(255, 130, 50));
+        Pill(0, 0.32f, 0.48f, 0.13f, RGB(45, 14, 8));
+        Label(0, 0.32f, 0.13f, 0.8f, "START", WARM);
+        return;
+    }
+    if (step == CAL_TRY)
+    {
+        float d = 0.12f;
+        x = clampf(move_turn, -2, 2) / fmaxf(control[CT_TURN_SPEED] * 0.2f, 0.2f);
+        y = -clampf(move_forward, -1, 1);
+        Label(0, -0.76f, 0.13f, 0.9f, "TRY IT", WARM);
+        Dot(0, -0.12f, 0.46f, RGB(110, 60, 40));
+        Dot(0, -0.12f, 0.445f, RGB(30, 8, 5));
+        Dot(0, -0.12f, d, RGB(75, 38, 26));             // standing still
+        Dot(x * 0.37f, -0.12f + y * 0.37f, 0.07f, x || y ? RGB(255, 60, 30) : RGB(220, 220, 220));
+        Label(-0.42f, 0.56f, 0.14f, 0.6f, "REDO", DULL);
+        Label(0.42f, 0.56f, 0.14f, 0.6f, "DONE", WARM);
+        return;
+    }
+    ProgressRing(cal_progress);
+    x = clampf(cal_roll / 45, -1, 1) * 0.29f;
+    y = clampf(-cal_pitch / 45, -1, 1) * 0.29f;
+    if (step == CAL_STILL)
+    {
+        Label(0, -0.4f, 0.17f, 1.5f, "HOLD STILL", WARM);
+        Label(0, 0.42f, 0.09f, 1.4f, cal_shaky ? "TOO SHAKY, TRY AGAIN" : "MEASURING YOUR WOBBLE", cal_shaky ? ALERT : DULL);
+        Dot(0, 0, 0.16f, RGB(75, 38, 26));
+        if (cal_n > 1) Dot(clampf(cal_roll / 12, -1, 1) * 0.15f, clampf(-cal_pitch / 12, -1, 1) * 0.15f, 0.06f, CREAM);
+        return;
+    }
+    if (step == CAL_CENTRE)
+    {
+        Label(0, -0.42f, 0.15f, 1.5f, "RELAX", WARM);
+        Label(0, 0.45f, 0.09f, 1.5f, "BACK TO YOUR START POSITION", DULL);
+        Dot(0, 0, 0.16f, RGB(75, 38, 26));
+        Dot(x, y, 0.06f, CREAM);
+        return;
+    }
+    Arrow(ax[step], ay[step], cal_progress > 0 ? RGB(255, 140, 50) : RGB(120, 62, 40));
+    Dot(0, 0, 0.13f, RGB(75, 38, 26));
+    Dot(x, y, 0.06f, CREAM);
+    Label(0, -0.64f, 0.13f, 1.15f, name[step], WARM);
+    Label(0, 0.57f, 0.08f, 1.3f, cal_wrong ? "THE OTHER WAY" : cal_progress > 0 ? "HOLD IT THERE" : "AS FAR AS IS COMFORTABLE",
+          cal_wrong ? ALERT : DULL);
+}
+
+// One big item in the middle, its neighbours above and below.
+static void DrawMenu(void)
+{
+    int sel = Menu_Selected(), prev = Neighbour(sel, -1), next = Neighbour(sel, 1), i, n = 0, at = 0;
+
+    if (cal_step) { DrawCalibration(); return; }
+    if (messageToPrint) { DrawMessage(); return; }
+    if (Menu_IsControls() && Menu_Status(sel) == 2)
+    {
+        // live preview: where the current tilt would take you
+        Pill(0, 0.03f, 0.6f, 0.006f, RGB(110, 60, 40));
+        for (i = -20; i <= 20; i++) Dot(0, 0.03f + i * 0.03f, 0.006f, RGB(110, 60, 40));
+    }
+    Label(0, -0.8f, 0.09f, 0.85f, Menu_Title(), DULL);
+    Label(0, 0.8f, 0.1f, 0.8f, "< BACK", WARM);
+    if (Menu_Status(sel) == 2)
+    {
+        if (prev >= 0) Label(0, -0.58f, 0.085f, 1.1f, Menu_Text(prev), DULL);
+        if (next >= 0) Label(0, 0.48f, 0.1f, 1.3f, Menu_Text(next), DULL);
+        Outlined(0, -0.28f, 0.15f, 1.6f, Menu_Text(sel), WARM);
+        Outlined(-0.55f, 0.06f, 0.24f, 0.4f, "-", WARM);
+        Outlined(0, 0.06f, 0.26f, 0.6f, Menu_Value(sel), WARM);
+        Outlined(0.55f, 0.06f, 0.24f, 0.4f, "+", WARM);
+        if (Menu_IsControls())
+        {
+            float t = clampf(move_turn, -2, 2) / 2, f = clampf(move_forward, -1, 1);
+            Dot(t * 0.6f, 0.03f - f * 0.6f, 0.075f, 0xff000000u);
+            Dot(t * 0.6f, 0.03f - f * 0.6f, 0.06f, f || t ? RGB(255, 60, 30) : RGB(170, 170, 170));
+        }
+    }
+    else
+    {
+        if (prev >= 0) Label(0, -0.46f, 0.13f, 1.35f, Menu_Text(prev), DULL);
+        if (next >= 0) Label(0, 0.46f, 0.13f, 1.35f, Menu_Text(next), DULL);
+        Label(0, Menu_Value(sel)[0] ? -0.06f : 0, 0.21f, 1.68f, Menu_Text(sel), WARM);
+        Label(0, 0.17f, 0.12f, 0.6f, Menu_Value(sel), WARM);
+    }
+    for (i = 0; i < Menu_Count(); i++)
+        if (Menu_Status(i) != -1) { if (i == sel) at = n; n++; }
+    for (i = 0; n > 1 && i < n; i++)            // where we are in the list
+    {
+        float a = (i - (n - 1) / 2.0f) * 0.13f;
+        Dot(cosf(a) * 0.94f, sinf(a) * 0.94f, i == at ? 0.032f : 0.018f, i == at ? CREAM : 0xff707070u);
+    }
+}
+
+static void TextOutlined(float y, const char *s, int n)
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        Text(i & 1 ? 0.013f : -0.013f, y + (i & 2 ? 0.013f : -0.013f), 0.09f, 1.45f, s, n, SHADOW);
+    Text(0, y, 0.09f, 1.45f, s, n, WARM);
+}
+
+// How much of s fits on a line of `max` characters, breaking at spaces.
+static int WrapLine(const char *s, int max)
+{
+    int i, fit = 0;
+    for (i = 0; s[i] && i <= max; i++)
+    {
+        if (s[i] == '\n' && s[i + 1] == '\n') return i;
+        if (s[i] == ' ' || s[i] == '\n') fit = i;
+    }
+    return !s[i] && i <= max ? i : fit ? fit : i;
+}
+
+static void DrawHudMessage(const char *s)
+{
+    int n = WrapLine(s, 20), line;
+    for (line = 0; *s && line < 3; line++)
+    {
+        TextOutlined(-0.62f + line * 0.135f, s, n);
+        s += n;
+        while (*s == ' ') s++;
+        n = WrapLine(s, 20);
+    }
+}
+
+static void DrawHud(void)
+{
+    player_t *p = &players[consoleplayer];
+    ammotype_t ammo = weaponinfo[p->readyweapon].ammo;
+    static const uint32_t key_colour[3] = { 0xffff7040u, 0xff20e0ffu, 0xff3030ffu };   // blue, yellow, red
+    char buf[16];
+    int i, n = 0;
+
+    snprintf(buf, sizeof buf, "%d", p->health > 0 ? p->health : 0);
+    Outlined(-0.6f, 0.4f, 0.17f, 0.62f, buf, p->health <= LOW_HEALTH ? ALERT : WARM);
+    if (p->armorpoints)
+    {
+        snprintf(buf, sizeof buf, "+%d", p->armorpoints);
+        Outlined(-0.52f, 0.6f, 0.09f, 0.5f, buf, DULL);
+    }
+    if (ammo != am_noammo)
+    {
+        snprintf(buf, sizeof buf, "%d", p->ammo[ammo]);
+        Outlined(0.6f, 0.4f, 0.17f, 0.62f, buf, WARM);
+    }
+    for (i = 0; i < 3; i++)                         // keys held
+        if (p->cards[i] || p->cards[i + 3])
+        {
+            Dot(0.42f + n * 0.12f, 0.6f, 0.05f, 0xff000000u);
+            Dot(0.42f + n++ * 0.12f, 0.6f, 0.038f, key_colour[i]);
+        }
+    if (Hud_Message()[0]) DrawHudMessage(Hud_Message());
+    else if (automapactive) Label(0, -0.62f, 0.085f, 1.4f, Hud_MapTitle(), DULL);
+}
+
+static void Bar(float cx, float cy, float hw, float hh, uint32_t c)
+{
+    int x, y, x0 = (int)(cv_w / 2.0f + (cx - hw) * cv_r), x1 = (int)(cv_w / 2.0f + (cx + hw) * cv_r);
+    int y0 = (int)(cv_h / 2.0f + (cy - hh) * cv_r), y1 = (int)(cv_h / 2.0f + (cy + hh) * cv_r);
+    for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) Blend(x, y, c, 255);
+}
+
+static void DrawPauseButton(void)
+{
+    int i;
+    for (i = -1; i <= 1; i += 2)
+    {
+        Bar(i * 0.055f, -0.86f, 0.042f, 0.085f, 0xff000000u);
+        Bar(i * 0.055f, -0.86f, 0.028f, 0.071f, CREAM);
+    }
+}
+
+static void DrawUseButton(void)
+{
+    Pill(0, 0.8f, 0.27f, 0.11f, 0xff000000u);
+    Pill(0, 0.8f, 0.255f, 0.095f, RGB(255, 130, 50));
+    Pill(0, 0.8f, 0.24f, 0.08f, RGB(35, 12, 8));
+    Label(0, 0.8f, 0.09f, 0.4f, "USE", WARM);
+}
+
+// Story text between episodes, rolling up the screen.
+static void DrawStory(const char *s, int count)
+{
+    float y = 0.45f - count / 60.0f * 0.16f;
+    int n;
+    for (; *s; s += n, y += 0.16f)
+    {
+        while (*s == ' ' || *s == '\n') { if (s[0] == '\n' && s[1] == '\n') y += 0.1f; s++; }
+        n = WrapLine(s, 22);
+        if (y > -0.8f && y < 0.8f) Text(0, y, 0.09f, 1.95f * sqrtf(1 - y * y) - 0.12f, s, n, WARM);
+    }
+}
+
+static void DrawStats(void)
+{
+    wbplayerstruct_t *p = &wminfo.plyr[consoleplayer];
+    struct { const char *name; int got, max; } row[] = {
+        { "KILLS", p->skills, wminfo.maxkills }, { "ITEMS", p->sitems, wminfo.maxitems },
+        { "SECRETS", p->ssecret, wminfo.maxsecret } };
+    char buf[32];
+    int i, sec = p->stime / TICRATE;
+
+    Label(0, -0.68f, 0.14f, 1.2f, "LEVEL DONE", WARM);
+    for (i = 0; i < 3; i++)
+    {
+        snprintf(buf, sizeof buf, "%d%%", row[i].max > 0 ? row[i].got * 100 / row[i].max : 100);
+        Label(-0.36f, -0.36f + i * 0.24f, 0.13f, 0.85f, row[i].name, DULL);
+        Label(0.45f, -0.36f + i * 0.24f, 0.13f, 0.6f, buf, WARM);
+    }
+    snprintf(buf, sizeof buf, "%d:%02d", sec / 60, sec % 60);
+    Label(-0.36f, 0.36f, 0.13f, 0.85f, "TIME", DULL);
+    Label(0.45f, 0.36f, 0.13f, 0.6f, buf, WARM);
+    Label(0, 0.7f, 0.1f, 1.1f, "TAP TO GO ON", DULL);
+}
+
+static uint32_t Dim(uint32_t c) { return 0xff000000u | ((c >> 2) & 0x3f3f3f); }
+
+// Scale the game picture onto the canvas, 4:3, `height` of the diameter tall.
+static void Picture(const uint8_t *src, float height, int dim)
+{
+    static short xmap[4096];
+    float vh = 2 * cv_r * height, vw = vh * 4 / 3;
+    int x, y;
+    for (x = 0; x < cv_w; x++)
+    {
+        float sx = (x + 0.5f - cv_w / 2.0f) / vw * SCREENWIDTH + SCREENWIDTH / 2;
+        xmap[x] = sx >= 0 && sx < SCREENWIDTH ? (short)sx : -1;
+    }
+    for (y = 0; y < cv_h; y++)
+    {
+        float sy = (y + 0.5f - cv_h / 2.0f) / vh * SCREENHEIGHT + SCREENHEIGHT / 2;
+        const uint8_t *line = src + (int)sy * SCREENWIDTH;
+        uint32_t *row = cv + y * cv_stride;
+        if (sy < 0 || sy >= SCREENHEIGHT) continue;
+        for (x = 0; x < cv_w; x++)
+            if (xmap[x] >= 0) row[x] = dim ? Dim(cv_pal[line[xmap[x]]]) : cv_pal[line[xmap[x]]];
+    }
+}
+
+static void RedRing(float glow)
+{
+    int x, y;
+    for (y = 0; y < cv_h; y++)
+        for (x = 0; x < cv_w; x++)
+        {
+            float dx = x - cv_w / 2.0f, dy = y - cv_h / 2.0f, r2 = (dx * dx + dy * dy) / (cv_r * cv_r);
+            uint32_t *p = &cv[y * cv_stride + x];
+            if (r2 > 0.55f && r2 <= 1.02f) *p = Tint(*p, (int)clampf((r2 - 0.55f) * 2.2f * glow * 245, 0, 245));
+        }
+}
+
+void Watch_Present(const uint8_t *src, const uint32_t *pal)
+{
+    int playing = Watch_State() & ST_PLAYING;
+    float glow = hurt_glow > beat_glow ? hurt_glow : beat_glow;
+
+    if (!(cv = Platform_LockFrame(&cv_w, &cv_h, &cv_stride))) return;
+    if (cv_w > 4096) cv_w = 4096;
+    cv_r = (cv_w < cv_h ? cv_w : cv_h) / 2.0f;
+    cv_pal = pal;
+
+    if (menuactive) { Picture(src, 1, 1); DrawMenu(); }
+    else if (gamestate == GS_INTERMISSION) { Clear(RGB(16, 0, 0)); DrawStats(); }
+    else if (gamestate == GS_FINALE)
+    {
+        int count;
+        char *story = Finale_Text(&count);
+        if (story) { Clear(RGB(16, 0, 0)); DrawStory(story, count); }
+        else { Picture(src, 1, 1); Picture(src, 0.6f, 0); }         // artwork: show all of it
+    }
+    else Picture(src, 1, 0);
+    if (gamestate == GS_DEMOSCREEN && !menuactive) Outlined(0, 0.8f, 0.09f, 0.95f, "TAP TO START", WARM);
+    if (playing && glow > 0.02f) RedRing(glow);
+    if (playing) { DrawHud(); DrawPauseButton(); if (show_use) DrawUseButton(); }
+    Platform_UnlockFrame();
+}
+
+void DG_Init(void) {}
+void DG_DrawFrame(void) {}
+void DG_SetWindowTitle(const char *t) { (void)t; }
+
+// ---------------------------------------------------------------- sound
+
+#define VOICES 16
+static struct { const uint8_t *data; uint32_t len, rate; double pos; int l, r; } voice[VOICES];
+static pthread_mutex_t snd_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static boolean SndInit(boolean prefix) { (void)prefix; return true; }
+static void SndNothing(void) {}
+static int SndLump(sfxinfo_t *s)
+{
+    char name[16];
+    if (s->link) s = s->link;
+    snprintf(name, sizeof name, "ds%s", s->name);
+    return W_CheckNumForName(name);
+}
+static void SndParams(int c, int vol, int sep)
+{
+    if (c < 0 || c >= VOICES) return;
+    pthread_mutex_lock(&snd_lock);
+    voice[c].l = (254 - sep) * vol / 127;
+    voice[c].r = sep * vol / 127;
+    pthread_mutex_unlock(&snd_lock);
+}
+static void SndStop(int c)
+{
+    if (c < 0 || c >= VOICES) return;
+    pthread_mutex_lock(&snd_lock);
+    voice[c].data = NULL;
+    pthread_mutex_unlock(&snd_lock);
+}
+static int SndStart(sfxinfo_t *s, int c, int vol, int sep)
+{
+    const uint8_t *d;
+    uint32_t len, lump_len;
+    if (c < 0 || c >= VOICES || s->lumpnum < 0) return -1;
+    lump_len = W_LumpLength(s->lumpnum);
+    d = W_CacheLumpNum(s->lumpnum, PU_STATIC);      // static: the audio thread reads it
+    if (lump_len < 8 || d[0] != 3 || d[1] != 0) return -1;
+    len = d[4] | d[5] << 8 | d[6] << 16 | (uint32_t)d[7] << 24;
+    if (len > lump_len - 8 || len <= 48) return -1;
+    SndStop(c);
+    SndParams(c, vol, sep);
+    pthread_mutex_lock(&snd_lock);
+    voice[c].rate = d[2] | d[3] << 8;
+    voice[c].len = len - 32;
+    voice[c].pos = 0;
+    voice[c].data = d + 24;                         // header + 16 bytes of padding
+    pthread_mutex_unlock(&snd_lock);
+    return c;
+}
+static boolean SndPlaying(int c)
+{
+    boolean r;
+    if (c < 0 || c >= VOICES) return false;
+    pthread_mutex_lock(&snd_lock);
+    r = voice[c].data != NULL;
+    pthread_mutex_unlock(&snd_lock);
+    return r;
+}
+
+void Watch_Mix(int16_t *out, int frames, int rate)
+{
+    int i, c;
+    pthread_mutex_lock(&snd_lock);
+    for (i = 0; i < frames; i++)
+    {
+        int l = 0, r = 0, t = thump_pos;
+        for (c = 0; c < VOICES; c++)
+        {
+            uint32_t p = (uint32_t)voice[c].pos;
+            int s;
+            if (!voice[c].data) continue;
+            if (p >= voice[c].len) { voice[c].data = NULL; continue; }
+            s = (voice[c].data[p] - 128) * 128;
+            l += s * voice[c].l / 255;
+            r += s * voice[c].r / 255;
+            voice[c].pos += (double)voice[c].rate / rate;
+        }
+        if (t >= 0)                                 // synthesised lub-dub
+        {
+            float s = (float)t / rate, u = s < 0.16f ? s : s - 0.16f;
+            float v = sinf(6.2831853f * 75 * u) * expf(-u * 28) * (s < 0.16f ? 1 : 0.7f);
+            l += (int)(v * 14000);
+            r += (int)(v * 14000);
+            atomic_compare_exchange_strong(&thump_pos, &t, s > 0.4f ? -1 : t + 1);
+        }
+        out[2 * i] = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+        out[2 * i + 1] = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
+    pthread_mutex_unlock(&snd_lock);
+}
+
+int use_libsamplerate;
+float libsamplerate_scale = 0.65f;
+void I_InitTimidityConfig(void) {}
+static snddevice_t devices[] = { SNDDEVICE_SB };
+sound_module_t DG_sound_module = { devices, 1, SndInit, SndNothing, SndLump, SndNothing,
+                                   SndParams, SndStart, SndStop, SndPlaying, NULL };
+music_module_t DG_music_module;                     // unused: started with -nomusic
+
+// ---------------------------------------------------------------- lifecycle
+
+char *Watch_SaveName(void)
+{
+    static char name[24];
+    if (gamemode == commercial) snprintf(name, sizeof name, "MAP%02d", gamemap);
+    else snprintf(name, sizeof name, "E%dM%d", gameepisode, gamemap);
+    return name;
+}
+
+void Watch_Quit(void) { quit_flag = 1; Platform_Event(EV_QUIT, 0); }
+int Watch_HasQuit(void) { return quit_flag; }
+
+void Watch_Start(const char *iwad)
+{
+    static char *argv[] = { "wristdoom", "-iwad", NULL, "-nomusic", "-nogui", "-mb", "48", NULL };
+    argv[2] = strdup(iwad);
+    doomgeneric_Create(7, argv);
+    key_nextweapon = ']';
+    key_prevweapon = '[';
+    screenblocks = 11;                              // full view: the status bar would be cropped
+    R_SetViewSize(screenblocks, detailLevel);
+}
+
+static atomic_int exit_wanted;
+void Watch_Exit(void) { exit_wanted = 1; }
+
+void Watch_Frame(void)
+{
+    if (atomic_exchange(&pause_wanted, 0)) Menu_OpenPause();
+    if (atomic_exchange(&controls_changed, 0)) Platform_Event(EV_SETTING, 0);
+    if (exit_wanted)
+    {
+        Watch_AutoSave();
+        I_Quit();
+        return;
+    }
+    static int frames;
+    EffectsFrame();
+    DoorsFrame();
+    CalFrame();
+    if (gamestate == GS_DEMOSCREEN) pagetic = 1000;     // stay on the title: no demos or credits
+    if (gamestate != GS_INTERMISSION) skip_stats = 0;
+    else if (skip_stats && ++frames % 6 == 0) Watch_TapKey(KEY_USE);
+    doomgeneric_Tick();
+}
+
+// Watches put apps to sleep without warning, so progress is saved to the last slot.
+void Watch_AutoSave(void)
+{
+    static char name[24];
+    uint32_t start;
+    if (gamestate != GS_LEVEL || !usergame || demoplayback || netgame
+        || players[consoleplayer].playerstate != PST_LIVE) return;
+    snprintf(name, sizeof name, "AUTO %s", Watch_SaveName());
+    G_SaveGame(AUTOSAVE_SLOT, name);
+    for (start = DG_GetTicksMs(); DG_GetTicksMs() - start < 250;) doomgeneric_Tick();
+}
