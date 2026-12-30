@@ -1,4 +1,4 @@
-package com.wristdoom;
+package com.grimhour;
 
 /**
  * Turns the watch's attitude into movement. Works only from the direction of "up" as seen by the

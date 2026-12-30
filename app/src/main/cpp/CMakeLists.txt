@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(wristdoom C)
+project(grimhour C)
 file(GLOB ENGINE engine/*.c)
 add_library(engine STATIC ${ENGINE} watch.c)
 target_include_directories(engine PUBLIC engine ${CMAKE_CURRENT_SOURCE_DIR})
@@ -8,8 +8,9 @@ target_compile_definitions(engine PUBLIC FEATURE_SOUND NORMALUNIX LINUX _DEFAULT
 target_compile_options(engine PUBLIC -O2 -fsigned-char -fwrapv -fno-strict-aliasing -fcommon)
 set_source_files_properties(${ENGINE} PROPERTIES COMPILE_OPTIONS -w)
 if(ANDROID)
-  add_library(wristdoom SHARED jni.c)
-  target_link_libraries(wristdoom engine android aaudio log m)
+  add_library(grimhour SHARED jni.c)
+  target_link_libraries(grimhour engine android aaudio log m)
+  target_link_options(grimhour PRIVATE -Wl,-z,max-page-size=16384)     # devices with 16 KB memory pages
 else()
   find_package(Threads)
   add_executable(hosttest ${CMAKE_CURRENT_SOURCE_DIR}/../../../../hosttest/hosttest.c)

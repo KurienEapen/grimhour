@@ -1,0 +1,18 @@
+GRIMHOUR
+
+Free software under the GNU General Public License, version 2. There is no warranty. The full text is at the end of this page.
+
+Source code:
+github.com/KurienEapen/grimhour
+
+Built from the engine source code released by id Software (copyright 1993-1996 Id Software, Inc.), by way of Chocolate Doom (Simon Howard and others) and doomgeneric (ozkl).
+
+Levels, graphics, sounds and story: the Freedoom project. The menus, title and controls are Grimhour's own.
+
+Lettering: Bungee by David Jonathan Ross, SIL Open Font License. Drawn with stb_truetype by Sean Barrett.
+
+An independent project. It is not affiliated with or endorsed by id Software, ZeniMax, Bethesda or the Freedoom project.
+
+PRIVACY
+
+Grimhour collects nothing and has no internet access. Motion sensors are read only to steer. Saves and settings stay on the watch.

@@ -1,4 +1,4 @@
-package com.wristdoom;
+package com.grimhour;
 
 import static org.junit.Assert.*;
 import org.junit.Test;

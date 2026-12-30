@@ -1,4 +1,4 @@
-package com.wristdoom;
+package com.grimhour;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
@@ -19,6 +19,8 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
@@ -26,6 +28,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity
         implements SurfaceHolder.Callback, SensorEventListener, Engine.Listener {
@@ -40,6 +43,7 @@ public class MainActivity extends Activity
     private SensorManager sensors;
     private Vibrator vibrator;
     private FrameLayout root;
+    private ScrollView about;
     private boolean started, resumed, wasSteering;
     private long lastGyro, ignoreFlickUntil;
 
@@ -196,13 +200,15 @@ public class MainActivity extends Activity
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if (e.getAction() == MotionEvent.ACTION_SCROLL && e.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
             float d = -e.getAxisValue(MotionEvent.AXIS_SCROLL);     // > 0 is clockwise
-            if (d != 0) Engine.bezel(d > 0 ? 1 : -1);
+            if (about != null) about.scrollBy(0, (int) (d * 60 * getResources().getDisplayMetrics().density));
+            else if (d != 0) Engine.bezel(d > 0 ? 1 : -1);
             return true;
         }
         return super.dispatchGenericMotionEvent(e);
     }
 
     @Override public void onBackPressed() {
+        if (about != null) { closeAbout(); return; }
         int state = started ? Engine.state() : Engine.TITLE;
         if ((state & (Engine.MENU | Engine.MAP)) != 0) Engine.back();
         else if ((state & Engine.TITLE) != 0) finishAndRemoveTask();
@@ -213,6 +219,7 @@ public class MainActivity extends Activity
 
     @Override public void onEngineEvent(int type, int strength) {
         if (type == Engine.EV_QUIT) { runOnUiThread(this::finishAndRemoveTask); return; }
+        if (type == Engine.EV_ABOUT) { runOnUiThread(this::openAbout); return; }
         if (type == Engine.EV_SETTING) { runOnUiThread(this::saveControls); return; }
         ignoreFlickUntil = SystemClock.uptimeMillis() + 250;        // do not feel our own buzz
         int amp = Math.max(1, strength * 255 / 100);
@@ -238,6 +245,51 @@ public class MainActivity extends Activity
         tilt.configure(Engine.control(Engine.MOVE_SENS), Engine.control(Engine.TURN_SENS),
                 Engine.control(Engine.TURN_SPEED), Engine.control(Engine.DEAD_ZONE),
                 Engine.control(Engine.REV_MOVE) == 1, Engine.control(Engine.REV_TURN) == 1);
+    }
+
+    // ------------------------------------------------------------ licences page, over the game's menu
+
+    private void openAbout() {
+        if (about != null) return;
+        StringBuilder all = new StringBuilder(asset("about.txt"));
+        for (String f : new String[] {"FREEDOOM-COPYING.txt", "FREEDOOM-CREDITS.txt", "BUNGEE-OFL.txt", "LICENSE"})
+            all.append("\n\n----------\n\n").append(asset("licences/" + f));
+        TextView text = new TextView(this);
+        text.setText(all);
+        text.setTextSize(12);
+        text.setTextColor(0xffd8c8b8);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int w = root.getWidth();
+        page.setPadding(w / 7, w / 12, w / 7, w / 5);
+        page.addView(closeButton());
+        page.addView(text);
+        page.addView(closeButton());
+        about = new ScrollView(this);
+        about.setBackgroundColor(0xff100000);
+        about.addView(page);
+        root.addView(about, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeAbout() {
+        root.removeView(about);
+        about = null;
+    }
+
+    private TextView closeButton() {
+        TextView t = label("< BACK");
+        int pad = (int) (12 * getResources().getDisplayMetrics().density);
+        t.setPadding(pad, pad, pad, pad);
+        t.setOnClickListener(v -> closeAbout());
+        return t;
+    }
+
+    private String asset(String name) {
+        try (InputStream in = getAssets().open(name)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return name + " is missing";
+        }
     }
 
     private TextView label(String text) {

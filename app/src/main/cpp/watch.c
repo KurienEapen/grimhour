@@ -1159,6 +1159,73 @@ static void RedRing(float glow)
         }
 }
 
+// A filled convex shape with smooth edges.
+static void Poly(const float (*p)[2], int n, float cy, float size, uint32_t top, uint32_t bottom)
+{
+    float q[8][2], x0 = 1e6f, x1 = -1e6f, y0 = 1e6f, y1 = -1e6f, area = 0;
+    int i, x, y;
+    for (i = 0; i < n; i++)
+    {
+        q[i][0] = cv_w / 2.0f + p[i][0] * size * cv_r;
+        q[i][1] = cv_h / 2.0f + (cy + p[i][1] * size) * cv_r;
+        x0 = fminf(x0, q[i][0]); x1 = fmaxf(x1, q[i][0]);
+        y0 = fminf(y0, q[i][1]); y1 = fmaxf(y1, q[i][1]);
+    }
+    for (i = 0; i < n; i++) area += q[i][0] * q[(i + 1) % n][1] - q[(i + 1) % n][0] * q[i][1];
+    for (y = (int)y0 - 1; y <= y1 + 1; y++)
+    {
+        float t = clampf((y - y0) / (y1 - y0 + 1), 0, 1);
+        uint32_t c = 0xff000000u;
+        for (i = 0; i < 24; i += 8) c |= (uint32_t)((top >> i & 255) * (1 - t) + (bottom >> i & 255) * t) << i;
+        for (x = (int)x0 - 1; x <= x1 + 1; x++)
+        {
+            float d = 1e6f;
+            for (i = 0; i < n; i++)
+            {
+                float *a = q[i], *b = q[(i + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1];
+                d = fminf(d, (ex * (y - a[1]) - ey * (x - a[0])) / hypotf(ex, ey) * (area < 0 ? -1 : 1));
+            }
+            Blend(x, y, c, (int)(255 * clampf(d + 0.5f, 0, 1)));
+        }
+    }
+}
+
+// The title: a clock whose hands, at ten past ten, are the brows of an angry face.
+static void DrawTitle(void)
+{
+    static const float hour[4][2] = { { 0.082f, 0.057f }, { -0.298f, -0.114f }, { -0.511f, -0.351f }, { -0.213f, -0.237f } }, minute[4][2] = { { -0.081f, 0.059f }, { 0.277f, -0.282f }, { 0.631f, -0.459f }, { 0.354f, -0.177f } };
+    static const float left[4][2] = { { -0.130f, 0.130f }, { -0.540f, -0.160f }, { -0.470f, 0.120f }, { -0.310f, 0.190f } }, right[4][2] = { { 0.310f, 0.190f }, { 0.470f, 0.120f }, { 0.540f, -0.160f }, { 0.130f, 0.130f } };
+    float now = DG_GetTicksMs() / 1000.0f, pulse = 0.8f + 0.2f * sinf(now * 2.2f), cy = -0.2f;
+    int x, y, i;
+
+    for (y = 0; y < cv_h; y++)              // embers glowing below, dark above
+        for (x = 0; x < cv_w; x++)
+        {
+            float dx = (x - cv_w / 2.0f) / cv_r, dy = (y - cv_h / 2.0f) / cv_r - 1.15f;
+            float g = clampf(1 - (dx * dx * 0.6f + dy * dy) / 2.4f, 0, 1);
+            g *= g;
+            cv[y * cv_stride + x] = RGB((int)(14 + 125 * g), (int)(3 + 26 * g), (int)(4 + 6 * g));
+        }
+    for (i = 0; i < 60; i++)
+    {
+        float a = i * 0.10471976f, s = sinf(a), c = cosf(a), in = i % 15 == 0 ? 0.8f : i % 5 == 0 ? 0.85f : 0.91f;
+        Line(s * in, c * in, s * 0.95f, c * 0.95f, i % 5 ? 0.008f : 0.024f, i % 5 ? RGB(120, 45, 25) : RGB(230, 95, 40));
+    }
+    for (i = 0; i < 36; i++)                // sparks
+    {
+        float k = fmodf(now * (0.07f + i % 7 * 0.012f) + i * 0.618f, 1), f = (1 - k) * 255;
+        float sx = sinf(i * 2.4f) * 0.85f + 0.05f * sinf(now * 1.3f + i), sy = 1 - k * 1.7f;
+        Dot(sx, sy, 0.006f + i % 3 * 0.003f, RGB((int)(70 + f * 0.72f), (int)(12 + f * 0.45f), 10));
+    }
+    Poly(left, 4, cy, 1.1f, RGB((int)(255 * pulse), (int)(190 * pulse), 40), RGB(230, 30, 10));
+    Poly(right, 4, cy, 1.1f, RGB((int)(255 * pulse), (int)(190 * pulse), 40), RGB(230, 30, 10));
+    Poly(hour, 4, cy, 1.1f, RGB(255, 236, 200), RGB(170, 120, 90));
+    Poly(minute, 4, cy, 1.1f, RGB(255, 236, 200), RGB(170, 120, 90));
+    Dot(0, cy, 0.05f, RGB(60, 16, 10));
+    Dot(0, cy, 0.03f, RGB(255, 170, 70));
+    if (!menuactive) Outlined(0, 0.3f, 0.26f, 1.72f, "GRIMHOUR", WARM);
+}
+
 void Watch_Present(const uint8_t *src, const uint32_t *pal)
 {
     int playing = Watch_State() & ST_PLAYING;
@@ -1169,7 +1236,18 @@ void Watch_Present(const uint8_t *src, const uint32_t *pal)
     cv_r = (cv_w < cv_h ? cv_w : cv_h) / 2.0f;
     cv_pal = pal;
 
-    if (menuactive) { Picture(src, 1, 1); DrawMenu(); }
+    if (gamestate == GS_DEMOSCREEN)
+    {
+        DrawTitle();
+        if (!menuactive) Outlined(0, 0.64f, 0.09f, 0.95f, "TAP TO START", WARM);
+        else
+        {
+            int x, y;
+            for (y = 0; y < cv_h; y++) for (x = 0; x < cv_w; x++) cv[y * cv_stride + x] = Dim(cv[y * cv_stride + x]);
+            DrawMenu();
+        }
+    }
+    else if (menuactive) { Picture(src, 1, 1); DrawMenu(); }
     else if (gamestate == GS_INTERMISSION) { Clear(RGB(16, 0, 0)); DrawStats(); }
     else if (gamestate == GS_FINALE)
     {
@@ -1180,7 +1258,6 @@ void Watch_Present(const uint8_t *src, const uint32_t *pal)
     }
     else if (Watch_State() & ST_MAP) DrawMap();
     else Picture(src, 1, 0);
-    if (gamestate == GS_DEMOSCREEN && !menuactive) Outlined(0, 0.8f, 0.09f, 0.95f, "TAP TO START", WARM);
     if (playing && glow > 0.02f) RedRing(glow);
     if (playing) { DrawHud(); DrawPauseButton(); DrawMapButton(); if (show_use) DrawUseButton(); }
     Platform_UnlockFrame();
@@ -1305,7 +1382,7 @@ int Watch_HasQuit(void) { return quit_flag; }
 
 void Watch_Start(const char *iwad)
 {
-    static char *argv[] = { "wristdoom", "-iwad", NULL, "-nomusic", "-nogui", "-mb", "48", NULL };
+    static char *argv[] = { "grimhour", "-iwad", NULL, "-nomusic", "-nogui", "-mb", "48", NULL };
     argv[2] = strdup(iwad);
     doomgeneric_Create(7, argv);
     key_nextweapon = ']';

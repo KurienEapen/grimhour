@@ -1,7 +1,7 @@
-# Wrist Doom
+# Grimhour
 
-A Wear OS port of the Doom engine for the Samsung Galaxy Watch 4, played by tilting your wrist.
-It ships with [Freedoom](https://freedoom.github.io/), so no original game files are needed.
+A first-person shooter for Wear OS watches, played by tilting your wrist. Built on open-source engine code and the
+free [Freedoom](https://freedoom.github.io/) game data, and developed on a Samsung Galaxy Watch 4.
 
 ![Title, play, taking damage, and a switch](docs/play.png)
 
@@ -46,12 +46,16 @@ directions, turning with your body, automatic doors and the flick.
 
 ## Build
 
-Needs JDK 17 or newer and the Android SDK with platform 34, build-tools 34, NDK 27.2.12479018 and CMake 3.22.1.
+Needs JDK 17 or newer and the Android SDK with platform 35, build-tools 34, NDK 27.2.12479018 and CMake 3.22.1.
 
     export ANDROID_HOME=~/Library/Android/sdk
     ./gradlew assembleRelease testReleaseUnitTest
 
-The APK is written to `app/build/outputs/apk/release/app-release.apk`.
+The APK is written to `app/build/outputs/apk/release/app-release.apk`, signed with a throwaway key for installing over adb.
+
+For Google Play, `./gradlew bundlePlay` writes `app/build/outputs/bundle/play/app-play.aab`. It is signed with the
+upload key named in `~/.grimhour/upload.properties` (or the file in `$GRIMHOUR_UPLOAD`). Never commit that key.
+Raise `versionCode` in `app/build.gradle` for every upload. Store text and pictures are in `store/`.
 
 ## Install on the watch
 
@@ -66,7 +70,7 @@ Needs Wear OS 3 (API 30) or newer. Developed for the Galaxy Watch 4; other watch
 
 **Your own game file:** Freedoom is replaced by a `doom.wad`, `doom1.wad` or `doom2.wad` pushed to the watch:
 
-    adb push doom.wad /sdcard/Android/data/com.wristdoom/files/
+    adb push doom.wad /sdcard/Android/data/com.grimhour/files/
 
 Level names, messages and story text stay Freedoom's in that case; the engine's original texts were removed.
 
@@ -108,4 +112,7 @@ combined), so it does not drift and works from any resting angle.
 - Lettering: Bungee, SIL Open Font License, see [BUNGEE-OFL.txt](BUNGEE-OFL.txt), drawn with
   [stb_truetype](https://github.com/nothings/stb) (public domain).
 
-An unofficial fan project. Doom is a trademark of its owner, who is not involved.
+The engine descends from the source code id Software released under the GPL. Grimhour is an independent project, not
+affiliated with or endorsed by id Software, ZeniMax, Bethesda or the Freedoom project. Doom is a trademark of its owner.
+
+Privacy: Grimhour collects nothing. See [PRIVACY.md](PRIVACY.md).

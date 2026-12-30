@@ -1,10 +1,10 @@
-package com.wristdoom;
+package com.grimhour;
 
 import android.view.Surface;
 
 /** The native side (jni.c). */
 final class Engine {
-    static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4;
+    static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4, EV_ABOUT = 5;
     static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16, MAP = 32;
     static final int KEY_USE = 0xa2;
     // control settings, in the order of the CT_ enum in watch.h
@@ -16,7 +16,7 @@ final class Engine {
     interface Listener { void onEngineEvent(int type, int strength); }
     static volatile Listener listener;
 
-    static { System.loadLibrary("wristdoom"); }
+    static { System.loadLibrary("grimhour"); }
 
     /** Called on the engine thread. */
     static void onEvent(int type, int strength) {

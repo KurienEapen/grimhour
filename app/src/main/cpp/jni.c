@@ -9,8 +9,8 @@
 #include <unistd.h>
 #include "watch.h"
 
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "WristDoom", __VA_ARGS__)
-#define FN(name) JNIEXPORT void JNICALL Java_com_wristdoom_Engine_##name
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "Grimhour", __VA_ARGS__)
+#define FN(name) JNIEXPORT void JNICALL Java_com_grimhour_Engine_##name
 
 static JavaVM *vm;
 static JNIEnv *engine_env;
@@ -208,10 +208,10 @@ FN(pointerUp)(JNIEnv *e, jclass c, jfloat x, jfloat y, jboolean cancelled) { (vo
 FN(setAngles)(JNIEnv *e, jclass c, jfloat p, jfloat r) { (void)e; (void)c; Watch_SetAngles(p, r); }
 FN(pause)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Pause(); }
 FN(setControl)(JNIEnv *e, jclass c, jint i, jint v) { (void)e; (void)c; Watch_SetControl(i, v); }
-JNIEXPORT jint JNICALL Java_com_wristdoom_Engine_control(JNIEnv *e, jclass c, jint i) { (void)e; (void)c; return Watch_GetControl(i); }
+JNIEXPORT jint JNICALL Java_com_grimhour_Engine_control(JNIEnv *e, jclass c, jint i) { (void)e; (void)c; return Watch_GetControl(i); }
 FN(back)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Back(); }
 FN(bezel)(JNIEnv *e, jclass c, jint dir) { (void)e; (void)c; Watch_Bezel(dir); }
 FN(tapKey)(JNIEnv *e, jclass c, jint key) { (void)e; (void)c; Watch_TapKey(key); }
 FN(setMovement)(JNIEnv *e, jclass c, jfloat f, jfloat t) { (void)e; (void)c; Watch_SetMovement(f, t); }
 FN(addYaw)(JNIEnv *e, jclass c, jfloat r) { (void)e; (void)c; Watch_AddYaw(r); }
-JNIEXPORT jint JNICALL Java_com_wristdoom_Engine_state(JNIEnv *e, jclass c) { (void)e; (void)c; return Watch_State(); }
+JNIEXPORT jint JNICALL Java_com_grimhour_Engine_state(JNIEnv *e, jclass c) { (void)e; (void)c; return Watch_State(); }

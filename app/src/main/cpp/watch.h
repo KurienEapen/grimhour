@@ -1,9 +1,9 @@
-// Watch layer: everything Wrist Doom adds to the engine. Portable C, no Android here.
+// Watch layer: everything Grimhour adds to the engine. Portable C, no Android here.
 #ifndef WATCH_H
 #define WATCH_H
 #include <stdint.h>
 
-enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING };        // Platform_Event types
+enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING, EV_ABOUT };        // Platform_Event types
 enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16, ST_MAP = 32 };
 // Controls: levels 1..10 first, then on/off. Java and the menu in m_menu.c use the same order.
 enum { CT_MOVE_SENS, CT_TURN_SENS, CT_TURN_SPEED, CT_DEAD_ZONE,

@@ -1,19 +1,51 @@
 plugins { id 'com.android.application' }
+
+// The Play upload key lives outside the project. upload.properties names it:
+//   storeFile (next to the properties file), storePassword, keyAlias, keyPassword
+def uploadFile = new File(System.getenv('GRIMHOUR_UPLOAD') ?: "${System.getProperty('user.home')}/.grimhour/upload.properties")
+def uploadKey = new Properties()
+if (uploadFile.exists()) uploadFile.withInputStream { uploadKey.load(it) }
+
+// licence texts shown in the app
+def licences = tasks.register('licences', Copy) {
+    from rootProject.files('LICENSE', 'FREEDOOM-COPYING.txt', 'FREEDOOM-CREDITS.txt', 'BUNGEE-OFL.txt')
+    into layout.buildDirectory.dir('licences/licences')
+}
+preBuild.dependsOn licences
+
 android {
-    namespace 'com.wristdoom'
-    compileSdk 34
+    namespace 'com.grimhour'
+    compileSdk 35
     ndkVersion '27.2.12479018'
     defaultConfig {
-        applicationId 'com.wristdoom'
+        applicationId 'com.grimhour'
         minSdk 30
-        targetSdk 34
-        versionCode 6
-        versionName '1.5'
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }   // the Watch 4 runs 32-bit apps
     }
-    // a throwaway key kept with the project, so builds from any machine can update each other
-    signingConfigs { debug { storeFile file('sideload.keystore') } }
-    buildTypes { release { signingConfig signingConfigs.debug } }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('licences')
+    signingConfigs {
+        // a throwaway key kept with the project, so builds from any machine can update each other
+        debug { storeFile file('sideload.keystore') }
+        upload {
+            if (!uploadKey.isEmpty()) {
+                storeFile new File(uploadFile.parentFile, uploadKey.storeFile)
+                storePassword uploadKey.storePassword
+                keyAlias uploadKey.keyAlias
+                keyPassword uploadKey.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.debug }          // for installing over adb
+        play {                                                  // for Google Play: bundlePlay
+            initWith release
+            signingConfig uploadKey.isEmpty() ? null : signingConfigs.upload
+            ndk { debugSymbolLevel 'SYMBOL_TABLE' }
+        }
+    }
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
     compileOptions { sourceCompatibility 17; targetCompatibility 17 }
 }

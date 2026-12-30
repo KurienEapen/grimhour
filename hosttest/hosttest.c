@@ -18,7 +18,7 @@
 extern int messageToPrint;
 #define N 450
 static uint32_t frame[N * N], ms = 1;
-static int events[5];
+static int events[6];
 void DG_SleepMs(uint32_t n) { ms += n; }
 uint32_t DG_GetTicksMs(void) { return ms; }
 void Platform_Event(int t, int s) { (void)s; events[t]++; }
@@ -33,7 +33,7 @@ static void shot(const char *dir, const char *name)
     for (i = 0; i < N * N; i++)
     {   // black out what the round screen hides
         float dx = i % N - N / 2.f, dy = i / N - N / 2.f; uint32_t c = frame[i];
-        if (dx * dx + dy * dy > N * N / 4.f) c = 0x404040;
+        if (!getenv("SQUARE") && dx * dx + dy * dy > N * N / 4.f) c = 0x404040;
         fputc(c & 255, f); fputc(c >> 8 & 255, f); fputc(c >> 16 & 255, f);
     }
     fclose(f);
@@ -107,6 +107,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     tap(); CHECK(Watch_State() & ST_MENU); shot(o, "2-menu");
     events[EV_TICK] = 0; ring(50); CHECK(Menu_Selected() == 2); CHECK(events[EV_TICK] > 0); shot(o, "3-menu-ring");
     ring(-50); CHECK(Menu_Selected() == 0); tapat(0, .5f); CHECK(!strcmp(Menu_Title(), "OPTIONS"));
+    ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1);
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SOUND")); tap(); shot(o, "4-sound");
     char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, 0); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, 0); CHECK(!strcmp(v, Menu_Value(0)));
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "OPTIONS")); Watch_Back(); run(5); CHECK(!strcmp(Menu_Title(), ""));
