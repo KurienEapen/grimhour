@@ -4,14 +4,16 @@
 #include <stdint.h>
 
 enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING, EV_ABOUT };        // Platform_Event types
-enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16, ST_MAP = 32 };
+enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16, ST_MAP = 32, ST_PINCH = 64 };
 // Controls: levels 1..10 first, then on/off. Java and the menu in m_menu.c use the same order.
 enum { CT_MOVE_SENS, CT_TURN_SENS, CT_TURN_SPEED, CT_DEAD_ZONE,
-       CT_REV_MOVE, CT_REV_TURN, CT_BODY, CT_AUTO_DOORS, CT_FLICK, CT_COUNT, CT_TOGGLES = CT_REV_MOVE,
+       CT_REV_MOVE, CT_REV_TURN, CT_BODY, CT_AUTO_DOORS, CT_FLICK, CT_PINCH, CT_COUNT, CT_TOGGLES = CT_REV_MOVE,
        // measured by the calibration, in tenths of a degree: the dead zone, then how far past it
        // is full speed when tilting the far edge down, up, the right side down, the left side down
        CT_CAL_DEAD = CT_COUNT, CT_CAL_FAR, CT_CAL_NEAR, CT_CAL_RIGHT, CT_CAL_LEFT,
-       CT_CAL_DONE, CT_HELP_DONE, CT_ALL };                         // Watch_State bits
+       CT_CAL_DONE, CT_HELP_DONE,
+       CT_PINCH_LEVEL,      // how sharp this player's pinch is, in hundredths of m/s2
+       CT_ALL };                         // Watch_State bits
 
 // --- called by the engine
 void Watch_Present(const uint8_t *indexed, const uint32_t *palette);
@@ -52,6 +54,9 @@ void Watch_SetControl(int i, int value);
 void Watch_ResetControls(void);
 void Watch_SetAngles(float pitch, float roll);                  // while ST_CALIBRATING: degrees, > 0 is far edge / right side down
 void Watch_Help(void);                                          // show how to play, over the menu; engine thread
+void Watch_PinchSetup(void);                                    // engine thread
+// Raw accelerometer, while ST_PINCH or playing with CT_PINCH on: m/s2, and seconds since the last reading.
+void Watch_Accel(float x, float y, float z, float dt);
 void Watch_Calibrate(void);                                     // engine thread
 void Watch_Back(void);                                          // leave the map or the current menu page
 void Watch_Exit(void);                                          // save progress, then quit

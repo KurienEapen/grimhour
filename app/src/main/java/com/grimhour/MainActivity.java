@@ -46,6 +46,8 @@ public class MainActivity extends Activity
     private ScrollView about;
     private boolean started, resumed, wasSteering;
     private boolean pinching, pinchFresh;
+    private boolean feelPinch;
+    private long lastAccel;
     private long lastGyro, ignoreFlickUntil;
 
     @Override protected void onCreate(Bundle state) {
@@ -120,6 +122,7 @@ public class MainActivity extends Activity
         super.onPause();
         resumed = false;
         sensors.unregisterListener(this);
+        feelPinch = false;
         Engine.setMovement(0, 0);
         if (started) Engine.setPaused(true, true);
     }
@@ -128,6 +131,15 @@ public class MainActivity extends Activity
         super.onDestroy();
         Engine.listener = null;
         Process.killProcess(Process.myPid());       // the engine's globals cannot be started twice
+    }
+
+    /** The fast sensor for pinches runs only when it is needed. */
+    private void feelPinches(boolean on) {
+        if (on == feelPinch || !resumed) return;
+        feelPinch = on;
+        lastAccel = 0;
+        if (on) listen(Sensor.TYPE_ACCELEROMETER, 5000);        // microseconds: 200 a second, or what the watch can do
+        else sensors.unregisterListener(this, sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER));
     }
 
     private void listen(int type, int delay) {
@@ -151,6 +163,7 @@ public class MainActivity extends Activity
         if (steering && !wasSteering) tilt.recentre();  // however the wrist is held now is neutral
         if (!steering && wasSteering) Engine.setMovement(0, 0);
         wasSteering = steering;
+        feelPinches((state & Engine.PINCH) != 0 || playing && Engine.control(Engine.PINCH_FIRE) == 1);
 
         switch (e.sensor.getType()) {
             case Sensor.TYPE_GAME_ROTATION_VECTOR:
@@ -163,6 +176,10 @@ public class MainActivity extends Activity
                 if (!steering) return;
                 tilt.update(s * up[0], s * up[1], up[2]);
                 Engine.setMovement(tilt.forward, tilt.turn);
+                break;
+            case Sensor.TYPE_ACCELEROMETER:
+                Engine.accel(v[0], v[1], v[2], lastAccel == 0 ? 0 : (e.timestamp - lastAccel) * 1e-9f);
+                lastAccel = e.timestamp;
                 break;
             case Sensor.TYPE_GYROSCOPE:
                 float dt = lastGyro == 0 ? 0 : (e.timestamp - lastGyro) * 1e-9f;

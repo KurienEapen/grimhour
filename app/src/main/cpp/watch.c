@@ -83,7 +83,8 @@ int DG_GetKey(int *pressed, unsigned char *key)
 }
 
 // Calibration steps, in order
-enum { CAL_NONE, CAL_INTRO, CAL_STILL, CAL_FORWARD, CAL_BACK, CAL_LEFT, CAL_RIGHT, CAL_CENTRE, CAL_TRY };
+enum { CAL_NONE, CAL_INTRO, CAL_STILL, CAL_FORWARD, CAL_BACK, CAL_LEFT, CAL_RIGHT, CAL_CENTRE, CAL_TRY,
+       PIN_INTRO, PIN_STILL, PIN_LEARN, PIN_TRY };      // and those for pinch to fire
 static atomic_int cal_step;
 enum { CAL_OK = 1, CAL_CANCEL, CAL_REDO };
 static atomic_int cal_request;              // from the finger to the engine thread
@@ -95,7 +96,7 @@ int Watch_State(void)
 {
     int s = 0;
     if (menuactive) s |= ST_MENU | (cal_step == CAL_NONE ? Menu_IsControls() ? ST_CONTROLS : 0
-                                    : cal_step == CAL_TRY ? ST_CONTROLS : ST_CALIBRATING);
+                                    : cal_step >= PIN_INTRO ? ST_PINCH : cal_step == CAL_TRY ? ST_CONTROLS : ST_CALIBRATING);
     else if (gamestate == GS_DEMOSCREEN) s |= ST_TITLE;
     if (gamestate == GS_LEVEL && usergame && !demoplayback && !menuactive) s |= map_open ? ST_MAP : ST_PLAYING;
     return s;
@@ -192,7 +193,7 @@ static atomic_int pause_wanted;
 void Watch_Pause(void) { pause_wanted = 1; }
 
 // ---- control settings, kept by the platform between runs
-#define CONTROL_DEFAULTS { 5, 5, 5, 5, 0, 0, 0, 1, 1, 60, 180, 180, 180, 180, 0, 0 }
+#define CONTROL_DEFAULTS { 5, 5, 5, 5, 0, 0, 0, 1, 1, 0, 60, 180, 180, 180, 180, 0, 0, 100 }
 static const int control_default[CT_ALL] = CONTROL_DEFAULTS;
 static atomic_int control[CT_ALL] = CONTROL_DEFAULTS;
 static atomic_int controls_changed;
@@ -203,6 +204,7 @@ void Watch_SetControl(int i, int v)
     int cal = i >= CT_CAL_DEAD && i < CT_CAL_DONE;
     int lo = cal ? 10 : i < CT_TOGGLES, hi = cal ? 900 : i < CT_TOGGLES ? 10 : 1;
     if (i < 0 || i >= CT_ALL) return;
+    if (i == CT_PINCH_LEVEL) { lo = 20; hi = 3000; }
     control[i] = v < lo ? lo : v > hi ? hi : v;
     controls_changed = 1;
 }
@@ -234,12 +236,13 @@ static void MenuTap(float x, float y)
     }
     if (cal_step)
     {
-        cal_request = y > 0.68f && cal_step != CAL_TRY ? CAL_CANCEL : cal_step == CAL_TRY && x < 0 ? CAL_REDO : CAL_OK;
+        int try = cal_step == CAL_TRY || cal_step == PIN_TRY;
+        cal_request = y > 0.68f && !try ? CAL_CANCEL : try && x < 0 ? CAL_REDO : CAL_OK;
         return;
     }
 
     int sel = Menu_Selected(), slider = Menu_Status(sel) == 2;
-    int dir = y < (slider ? -0.42f : -0.27f) ? -1 : y > 0.27f ? 1 : 0;
+    int dir = y < (slider ? -0.46f : -0.27f) ? -1 : y > (slider ? 0.44f : 0.27f) ? 1 : 0;
 
     if (messageToPrint)
         Watch_TapKey(!messageNeedsInput ? KEY_ENTER : x < 0 ? KEY_ESCAPE : key_menu_confirm);
@@ -265,6 +268,7 @@ static void Tap(float x, float y)
     else Watch_TapKey(KEY_USE);
 }
 
+static atomic_uint pinch_quiet;             // no pinches are felt until then: touches and buzzes shake the watch
 static float drag_x, drag_y;
 static int map_dragged;
 
@@ -321,6 +325,7 @@ void Watch_PointerUp(float x, float y, int cancelled)
     int was = ptr;
 
     ptr = P_NONE;
+    pinch_quiet = DG_GetTicksMs() + 250;
     if (was == P_HOLD) Watch_Key(0, held_key);
     if (was == P_HOLD || was == P_NONE || cancelled || ring_used) return;
     if (map_open)
@@ -462,10 +467,123 @@ static void CalApply(void)
 
 static void CalFinish(void)
 {
-    Watch_SetControl(CT_CAL_DONE, 1);           // done or declined: do not offer it again
+    if (cal_step < PIN_INTRO) Watch_SetControl(CT_CAL_DONE, 1);     // done or declined: do not offer it again
     move_forward = move_turn = 0;
     CalGo(CAL_NONE);
     if (cal_first_run) Menu_Close();
+}
+
+// ---- pinch to fire. Thumb and finger meeting send a short, sharp jolt through the wrist. Steering is slow, so
+// what is left above about 15 Hz is mostly pinches; how strong they are is learned from the player.
+
+static float pin_in[3], pin_hp1[3], pin_hp2[3], pin_env, pin_peak, pin_len;
+static int pin_active, pin_warm;
+static _Atomic float pin_noise, pin_start;  // the loudest rest; where a jolt begins while learning
+static _Atomic float pin_learned[5];
+static atomic_int pin_count, pin_level;
+static atomic_uint pin_flash, pin_release;
+
+static void Pinched(float peak)
+{
+    uint32_t now = DG_GetTicksMs();
+    int n = pin_count;
+    pin_flash = now | 1;
+    pinch_quiet = now + 260;                // one shot each; also outlasts the hand's echo
+    if (cal_step == PIN_LEARN && n < 5) { pin_learned[n] = peak; pin_count = n + 1; }
+    else if ((Watch_State() & ST_PLAYING) && players[consoleplayer].playerstate == PST_LIVE)
+    {
+        Watch_Key(1, KEY_FIRE);
+        pin_release = (now + 250) | 1;
+    }
+}
+
+void Watch_Accel(float x, float y, float z, float dt)
+{
+    float in[3] = { x, y, z }, k, sum = 0, from;
+    int i, step = cal_step;
+    if (dt <= 0 || dt > 0.1f) { pin_warm = 0; dt = 0.01f; }
+    k = tanf(fminf(dt * 47.1f, 0.785f));    // two 15 Hz high-pass stages, right at any sensor rate
+    for (i = 0; i < 3; i++)
+    {
+        float hp, was = pin_hp1[i];
+        if (!pin_warm) { pin_in[i] = in[i]; pin_hp1[i] = pin_hp2[i] = was = 0; }
+        pin_hp1[i] = (in[i] - pin_in[i] + (1 - k) * was) / (1 + k);
+        hp = pin_hp2[i] = (pin_hp1[i] - was + (1 - k) * pin_hp2[i]) / (1 + k);
+        pin_in[i] = in[i];
+        sum += hp * hp;
+    }
+    if (!pin_warm) { pin_env = 0; pin_active = 0; }
+    pin_warm = 1;
+    pin_env = fmaxf(sqrtf(sum), pin_env * expf(-dt / 0.018f));
+
+    if (ptr != P_NONE || (int)(DG_GetTicksMs() - pinch_quiet) < 0) { pin_active = 0; pin_len = 1; return; }
+    if (step == PIN_STILL) { if (pin_env > pin_noise) pin_noise = pin_env; return; }
+    from = step == PIN_LEARN ? pin_start : (step == PIN_TRY ? pin_level : control[CT_PINCH_LEVEL]) / 100.0f;
+    if (!pin_active)
+    {
+        if (pin_env <= from * 0.5f) pin_len = 0;                // calm again
+        if (pin_env <= from || pin_len > 0) return;
+        pin_active = 1;
+        pin_peak = 0;
+    }
+    pin_peak = fmaxf(pin_peak, pin_env);
+    pin_len += dt;
+    if (pin_len > 0.17f) pin_active = 0;                        // shaking, not a pinch
+    else if (pin_env < pin_peak * 0.4f || pin_env < from * 0.5f)
+    {
+        pin_active = 0;
+        if (step == PIN_LEARN || pin_peak < from * 9) Pinched(pin_peak);        // harder still is a knock
+    }
+}
+
+void Watch_PinchSetup(void)
+{
+    int i;
+    for (i = 0; i < CT_ALL; i++) cal_backup[i] = control[i];
+    cal_request = 0;
+    cal_first_run = cal_shaky = 0;
+    CalGo(PIN_INTRO);
+}
+
+static void PinchFrame(int ask, float t)    // the setup screens
+{
+    float v[5], swap;
+    int i, j;
+    switch (cal_step)
+    {
+      case PIN_INTRO:
+        if (ask) CalGo(PIN_STILL);
+        break;
+      case PIN_STILL:
+        if (!cal_n) { pin_noise = 0; if (t > 0.6f) cal_n = 1; break; }
+        cal_progress = clampf((t - 0.6f) / 1.8f, 0, 1);
+        if (pin_noise > 1.5f) { cal_shaky = 1; CalGo(PIN_STILL); break; }
+        if (cal_progress < 1) break;
+        cal_shaky = 0;
+        pin_start = fmaxf(pin_noise * 2.5f, 0.35f);
+        pin_count = 0;
+        CalGo(PIN_LEARN);
+        break;
+      case PIN_LEARN:
+        cal_progress = pin_count / 5.0f;
+        if (pin_count < 5) break;
+        for (i = 0; i < 5; i++) v[i] = pin_learned[i];
+        for (i = 0; i < 4; i++) for (j = i + 1; j < 5; j++) if (v[j] < v[i]) { swap = v[i]; v[i] = v[j]; v[j] = swap; }
+        // easily reached by the weaker ones, but clear of the noise; one odd reading is ignored
+        pin_level = (int)(100 * fmaxf(v[1] * 0.55f, pin_noise * 1.8f));
+        pin_flash = 0;
+        CalGo(PIN_TRY);
+        break;
+      case PIN_TRY:
+        if (ask == CAL_REDO) CalGo(PIN_INTRO);
+        else if (ask)
+        {
+            Watch_SetControl(CT_PINCH_LEVEL, pin_level);
+            Watch_SetControl(CT_PINCH, 1);
+            CalFinish();
+        }
+        break;
+    }
 }
 
 static void CalFrame(void)
@@ -485,6 +603,7 @@ static void CalFrame(void)
         CalFinish();
         return;
     }
+    if (step >= PIN_INTRO) { PinchFrame(ask, t); return; }
     cal_pitch = Wrap(raw_pitch - cal_rest[0]);
     cal_roll = Wrap(raw_roll - cal_rest[1]);
 
@@ -643,6 +762,7 @@ static void EffectsFrame(void)
     {
         int lost = last_health - health;
         hurt_glow = clampf(hurt_glow + 0.4f + lost / 40.0f, 0, 1);
+        pinch_quiet = effects_last + 260;
         Platform_Event(EV_HURT, (int)clampf(30 + lost * 2, 0, 100));
     }
     if (playing && health > 0 && health <= LOW_HEALTH)
@@ -655,7 +775,7 @@ static void EffectsFrame(void)
             beat_phase = fmodf(beat_phase, 1);
             beat_glow = 0.55f + 0.45f * danger;
             thump_pos = 0;
-            Platform_Event(EV_BEAT, (int)(40 + 60 * danger));
+            if (!control[CT_PINCH]) Platform_Event(EV_BEAT, (int)(40 + 60 * danger));   // constant buzzing would hide pinches
         }
     }
     else beat_phase = 0.9f;
@@ -849,6 +969,67 @@ static void Arrow(float dx, float dy, uint32_t c)       // pointing from the mid
     }
 }
 
+// Thumb and finger, `gap` apart, and a spark when they meet.
+static void PinchPicture(float cy, float s, float gap, int spark)
+{
+    uint32_t skin = RGB(255, 205, 150), dark = RGB(190, 130, 90);
+    int i;
+    for (i = 0; i <= 30; i++)               // thumb from the left, finger from the right, both curling up
+    {
+        float k = i / 30.0f, x = 0.55f * (1 - k), y = 0.5f - 0.75f * k + 0.25f * k * k;
+        Dot((-x - gap - 0.1f) * s, cy + y * s, (0.13f - 0.02f * k) * s, k < 0.8f ? dark : skin);
+        Dot((x + gap + 0.1f) * s, cy + (y - 0.05f) * s, (0.12f - 0.02f * k) * s, k < 0.8f ? dark : skin);
+    }
+    for (i = 0; spark && i < 5; i++)
+    {
+        float a = -2.6f + i * 0.51f;
+        int j;
+        for (j = 0; j < 10; j++) Dot(cosf(a) * (0.2f + j * 0.018f) * s, cy + (sinf(a) * (0.2f + j * 0.018f) - 0.12f) * s, 0.02f * s, RGB(255, 140, 50));
+    }
+}
+
+static void DrawPinchSetup(void)
+{
+    int step = cal_step, lit = pin_flash && DG_GetTicksMs() - pin_flash < 260;
+    float w = 0.5f + 0.5f * sinf(DG_GetTicksMs() / 1000.0f * 5);
+    char n[8];
+
+    if (step == PIN_INTRO)
+    {
+        Label(0, -0.72f, 0.12f, 1.1f, "PINCH TO FIRE", WARM);
+        PinchPicture(-0.28f, 0.42f, w * 0.12f, w < 0.15f);
+        Label(0, 0.1f, 0.08f, 1.7f, "USE THE HAND THAT", DULL);
+        Label(0, 0.22f, 0.08f, 1.7f, "WEARS THE WATCH", DULL);
+        Pill(0, 0.48f, 0.5f, 0.14f, RGB(255, 130, 50));
+        Pill(0, 0.48f, 0.48f, 0.12f, RGB(45, 14, 8));
+        Label(0, 0.48f, 0.12f, 0.8f, "START", WARM);
+        return;
+    }
+    if (step != PIN_TRY) ProgressRing(cal_progress);
+    if (step == PIN_STILL)
+    {
+        Label(0, -0.3f, 0.17f, 1.5f, "HOLD STILL", WARM);
+        Label(0, 0.1f, 0.09f, 1.4f, cal_shaky ? "TOO SHAKY, TRY AGAIN" : "FINGERS APART", cal_shaky ? ALERT : DULL);
+    }
+    else if (step == PIN_LEARN)
+    {
+        Label(0, -0.62f, 0.12f, 1.2f, "PINCH FIRMLY", WARM);
+        PinchPicture(-0.18f, 0.42f, lit ? 0 : 0.1f, lit);
+        snprintf(n, sizeof n, "%d", 5 - pin_count);
+        Label(0, 0.28f, 0.2f, 0.5f, n, WARM);
+        Label(0, 0.54f, 0.08f, 1.3f, DG_GetTicksMs() - cal_since > 9000 && !pin_count ? "TAP THEM TOGETHER HARDER" : "MORE TIMES", DULL);
+    }
+    else
+    {
+        Label(0, -0.76f, 0.13f, 0.9f, "TRY IT", WARM);
+        PinchPicture(-0.3f, 0.45f, lit ? 0 : 0.1f, lit);
+        Label(0, 0.1f, 0.13f, 1.0f, lit ? "BANG!" : "PINCH", lit ? ALERT : DULL);
+        Label(0, 0.3f, 0.075f, 1.7f, "TILT TOO: THAT SHOULD NOT FIRE", DULL);
+        Label(-0.42f, 0.56f, 0.14f, 0.6f, "REDO", DULL);
+        Label(0.42f, 0.56f, 0.14f, 0.6f, "KEEP", WARM);
+    }
+}
+
 static void DrawCalibration(void)
 {
     static const char *name[] = { "", "", "", "TILT FORWARD", "TILT BACK", "TURN LEFT", "TURN RIGHT", "", "" };
@@ -857,7 +1038,8 @@ static void DrawCalibration(void)
     float x, y;
 
     Clear(RGB(16, 0, 0));
-    if (step != CAL_TRY) Label(0, 0.8f, 0.09f, 0.8f, cal_first_run ? "SKIP" : "CANCEL", DULL);
+    if (step != CAL_TRY && step != PIN_TRY) Label(0, 0.8f, 0.09f, 0.8f, cal_first_run ? "SKIP" : "CANCEL", DULL);
+    if (step >= PIN_INTRO) { DrawPinchSetup(); return; }
     if (step == CAL_INTRO)
     {
         Label(0, -0.6f, 0.15f, 1.3f, "CALIBRATE", WARM);
@@ -919,27 +1101,25 @@ static void DrawMenu(void)
     if (cal_step) { DrawCalibration(); return; }
     if (help_page) { DrawHelp(); return; }
     if (messageToPrint) { DrawMessage(); return; }
-    if (Menu_IsControls() && Menu_Status(sel) == 2)
-    {
-        // live preview: where the current tilt would take you
-        Pill(0, 0.03f, 0.6f, 0.006f, RGB(110, 60, 40));
-        for (i = -20; i <= 20; i++) Dot(0, 0.03f + i * 0.03f, 0.006f, RGB(110, 60, 40));
-    }
     Label(0, -0.8f, 0.09f, 0.85f, Menu_Title(), DULL);
     Label(0, 0.8f, 0.1f, 0.8f, "< BACK", WARM);
     if (Menu_Status(sel) == 2)
     {
-        if (prev >= 0) Label(0, -0.58f, 0.085f, 1.1f, Menu_Text(prev), DULL);
-        if (next >= 0) Label(0, 0.48f, 0.1f, 1.3f, Menu_Text(next), DULL);
-        Outlined(0, -0.28f, 0.15f, 1.6f, Menu_Text(sel), WARM);
-        Outlined(-0.55f, 0.06f, 0.24f, 0.4f, "-", WARM);
-        Outlined(0, 0.06f, 0.26f, 0.6f, Menu_Value(sel), WARM);
-        Outlined(0.55f, 0.06f, 0.24f, 0.4f, "+", WARM);
+        float vy = Menu_IsControls() ? -0.1f : 0.06f;
+        if (prev >= 0) Label(0, -0.6f, 0.08f, 1.1f, Menu_Text(prev), DULL);
+        if (next >= 0) Label(0, 0.59f, 0.08f, 1.15f, Menu_Text(next), DULL);
+        Outlined(0, -0.38f, 0.14f, 1.55f, Menu_Text(sel), WARM);
+        Outlined(-0.55f, vy, 0.22f, 0.4f, "-", WARM);
+        Outlined(0, vy, 0.24f, 0.6f, Menu_Value(sel), WARM);
+        Outlined(0.55f, vy, 0.22f, 0.4f, "+", WARM);
         if (Menu_IsControls())
         {
             float t = clampf(move_turn, -2, 2) / 2, f = clampf(move_forward, -1, 1);
-            Dot(t * 0.6f, 0.03f - f * 0.6f, 0.075f, 0xff000000u);
-            Dot(t * 0.6f, 0.03f - f * 0.6f, 0.06f, f || t ? RGB(255, 60, 30) : RGB(170, 170, 170));
+            // live preview, clear of the words: where the current tilt would take you
+            Dot(0, 0.29f, 0.2f, RGB(110, 60, 40));
+            Dot(0, 0.29f, 0.185f, RGB(24, 8, 6));
+            Dot(0, 0.29f, 0.05f, RGB(75, 38, 26));
+            Dot(t * 0.145f, 0.29f - f * 0.145f, 0.04f, f || t ? RGB(255, 60, 30) : RGB(200, 200, 200));
         }
     }
     else
@@ -1336,7 +1516,7 @@ static void DrawHelp(void)
     static const struct { const char *title, *text; } page[HELP_PAGES] = {
         { "MOVE", "Tilt forward to run. Tilt back to retreat." },
         { "TURN", "Tilt left or right to turn. Tilt more to turn faster." },
-        { "FIRE", "Touch and hold the middle to keep firing." },
+        { "FIRE", "Touch and hold to keep firing. Or pinch: turn it on in Controls." },
         { "WEAPONS", "Circle a finger around the edge to change weapon." },
         { "DOORS & SWITCHES", "Walk into doors. Tap USE for switches and lifts." },
         { "MAP", "Tap the map icon. The game waits while you look." },
@@ -1613,6 +1793,11 @@ void Watch_Frame(void)
     EffectsFrame();
     DoorsFrame();
     CalFrame();
+    if (pin_release && (int)(DG_GetTicksMs() - pin_release) >= 0)
+    {
+        pin_release = 0;
+        if (ptr != P_HOLD) Watch_Key(0, KEY_FIRE);
+    }
     if (gamestate == GS_DEMOSCREEN) pagetic = 1000;     // stay on the title: no demos or credits
     if (gamestate != GS_INTERMISSION) skip_stats = 0;
     else if (skip_stats && ++frames % 6 == 0) Watch_TapKey(KEY_USE);

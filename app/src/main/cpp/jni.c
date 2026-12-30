@@ -206,6 +206,7 @@ FN(pointerDown)(JNIEnv *e, jclass c, jfloat x, jfloat y) { (void)e; (void)c; Wat
 FN(pointerMove)(JNIEnv *e, jclass c, jfloat x, jfloat y) { (void)e; (void)c; Watch_PointerMove(x, y); }
 FN(pointerUp)(JNIEnv *e, jclass c, jfloat x, jfloat y, jboolean cancelled) { (void)e; (void)c; Watch_PointerUp(x, y, cancelled); }
 FN(setAngles)(JNIEnv *e, jclass c, jfloat p, jfloat r) { (void)e; (void)c; Watch_SetAngles(p, r); }
+FN(accel)(JNIEnv *e, jclass c, jfloat x, jfloat y, jfloat z, jfloat dt) { (void)e; (void)c; Watch_Accel(x, y, z, dt); }
 FN(pinch)(JNIEnv *e, jclass c, jboolean first, jfloat x1, jfloat y1, jfloat x2, jfloat y2) { (void)e; (void)c; Watch_Pinch(first, x1, y1, x2, y2); }
 FN(pause)(JNIEnv *e, jclass c) { (void)e; (void)c; Watch_Pause(); }
 FN(setControl)(JNIEnv *e, jclass c, jint i, jint v) { (void)e; (void)c; Watch_SetControl(i, v); }

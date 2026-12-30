@@ -69,6 +69,20 @@ static void hold(float pitch, float roll, float shake, float sec)
     uint32_t t = ms;
     while (ms - t < sec * 1000) { Watch_SetAngles(pitch + shake * sinf(ms * .02f), roll + shake * cosf(ms * .017f)); run(1); }
 }
+// An accelerometer at 100 Hz: gravity swinging by `tilt` m/s2 at `hz`, sensor noise, and maybe one pinch or knock.
+static float noise(void) { static unsigned r = 1; r = r * 1103515245 + 12345; return ((r >> 16 & 1023) / 512.f - 1) * .06f; }
+static void feel(float sec, float tilt, float hz, float jolt)
+{
+    static float at, ahz = 1, phase; float s;      // the arm moves smoothly from one motion into the next
+    static uint32_t last;
+    for (s = 0; s < sec; s += .01f)
+    {
+        float j = s < .1f ? 0 : jolt * expf(-(s - .1f) / .02f) * cosf((s - .1f) * 6.283f * 28), a;
+        at += (tilt - at) * .03f; ahz += (hz - ahz) * .03f; phase += ahz * .06283f; a = at * sinf(phase);
+        Watch_Accel(a + noise() + j * .6f, 5 + a * .5f + noise() + j * .5f, 8.2f - a * .3f + noise() + j * .7f, ms - last > 200 ? 0 : .01f); ms += 10; last = ms;    // as after the sensor was off
+        if (Watch_State() & (ST_PINCH | ST_PLAYING)) { uint32_t was = ms; Watch_Frame(); ms = was; }
+    }
+}
 static int calibrate(const char *o, float fwd, float back, float left, float right, float shake)
 {
     float p = -40, r = 175;     // an arbitrary rest position; roll chosen to cross the +-180 seam
@@ -109,7 +123,7 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     ring(-50); CHECK(Menu_Selected() == 0 && !strcmp(Menu_Text(1), "HOW TO PLAY")); tapat(0, .5f);
     for (i = 1; i <= 8; i++) { char n[16]; snprintf(n, sizeof n, "%d-help%d", 39 + i, i); run(i * 7); shot(o, n); if (i < 8) tapat(.8f, -.2f); }     // help pages
     CHECK(Menu_Selected() == 1 && gamestate == GS_DEMOSCREEN); tapat(-.8f, -.2f); Watch_PointerDown(.4f, 0); Watch_PointerUp(-.4f, 0, 0); run(3); tapat(0, .82f);
-    ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS"));
+    ring(24.5f); CHECK(Menu_Selected() == 2); tap(); CHECK(!strcmp(Menu_Title(), "OPTIONS")); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "END GAME"));
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "LICENCES")); events[EV_ABOUT] = 0; tap(); CHECK(events[EV_ABOUT] == 1);
     ring(-24.5f); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SOUND")); tap(); shot(o, "4-sound");
     char v[8]; strcpy(v, Menu_Value(0)); tapat(.5f, 0); CHECK(atoi(Menu_Value(0)) == atoi(v) + 1); tapat(-.5f, 0); CHECK(!strcmp(v, Menu_Value(0)));
@@ -124,9 +138,9 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     ring(76); CHECK(!strcmp(Menu_Text(Menu_Selected()), "CONTROLS")); shot(o, "19-pause-ring"); tap(); CHECK(Watch_State() & ST_CONTROLS);
     CHECK(!strcmp(Menu_Text(0), "CALIBRATE")); ring(24.5f);
     events[EV_SETTING] = 0; tapat(.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 6 && events[EV_SETTING]); tapat(-.5f, .05f); tapat(-.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 4);
-    Watch_SetMovement(.6f, -.7f); run(2); shot(o, "20-slider"); Watch_SetMovement(0, 0); tapat(0, .48f); CHECK(Menu_Selected() == 2 && Watch_GetControl(CT_TURN_SENS) == 5);
+    Watch_SetMovement(.6f, -.7f); run(2); shot(o, "20-slider"); Watch_SetMovement(0, 0); tapat(0, .55f); CHECK(Menu_Selected() == 2 && Watch_GetControl(CT_TURN_SENS) == 5);
     ring(101); tapat(0, .46f); CHECK(Menu_Selected() == 7 && !Watch_GetControl(CT_BODY)); tap(); CHECK(Watch_GetControl(CT_BODY)); shot(o, "21-toggle");
-    ring(76); CHECK(Menu_Selected() == 10); tap(); CHECK(!Watch_GetControl(CT_BODY) && Watch_GetControl(CT_MOVE_SENS) == 5);
+    ring(101); CHECK(Menu_Selected() == 11); tap(); CHECK(!Watch_GetControl(CT_BODY) && Watch_GetControl(CT_MOVE_SENS) == 5);
     tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "PAUSED")); ring(-50); tap(); CHECK(!strcmp(Menu_Title(), "SAVE")); tapat(0, .85f); CHECK(!strcmp(Menu_Title(), "PAUSED"));
     ring(-24.5f); tap(); run(5); CHECK(Watch_State() & ST_PLAYING);
     CHECK(p->ammo[am_clip] == ammo); tap(); run(20); CHECK(p->ammo[am_clip] < ammo);
@@ -199,6 +213,18 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     i = Watch_GetControl(CT_CAL_DEAD); tapat(-.4f, .5f); CHECK(Watch_State() & ST_CALIBRATING); tapat(0, .3f); hold(0, 0, 10, 4); shot(o, "31-cal-shaky");
     tapat(0, .85f); CHECK((Watch_State() & ST_CONTROLS) && !strcmp(Menu_Title(), "CONTROLS")); CHECK(Watch_GetControl(CT_CAL_DEAD) == 35 || abs(Watch_GetControl(CT_CAL_DEAD) - 35) <= 3);   // cancel restores
     CHECK(!Watch_GetControl(CT_REV_MOVE)); Watch_ResetControls(); CHECK(Watch_GetControl(CT_CAL_DEAD) == 60);
+    // pinch to fire: learn the pinch, then shots on pinches only
+    ring(-49); CHECK(!strcmp(Menu_Text(Menu_Selected()), "PINCH TO FIRE") && !strcmp(Menu_Value(Menu_Selected()), "OFF")); tap(); CHECK(Watch_State() & ST_PINCH); shot(o, "50-pinch-intro");
+    tapat(0, .45f); feel(1.5f, .2f, 1, 0); run(1); shot(o, "51-pinch-still"); feel(1.5f, .2f, 1, 0); for (i = 0; i < 5; i++) { feel(.6f, .5f, 1, 2.2f + i * .3f); if (i == 2) { run(1); shot(o, "52-pinch-learn"); } }
+    feel(.3f, 0, 1, 0); feel(.16f, 0, 1, 2.6f); run(1); shot(o, "53-pinch-try"); CHECK(Watch_State() & ST_PINCH); tapat(.4f, .55f);
+    CHECK(Watch_GetControl(CT_PINCH) && (Watch_State() & ST_CONTROLS)); printf("pinch level %d\n", Watch_GetControl(CT_PINCH_LEVEL)); CHECK(!strcmp(Menu_Value(Menu_Selected()), "ON")); shot(o, "54-pinch-on");
+    Watch_Back(); run(3); Watch_Back(); run(30); CHECK(Watch_State() & ST_PLAYING); p->ammo[am_clip] = 50; p->cheats |= CF_GODMODE;
+    feel(8, 4, .8f, 0); printf("false shots: steering %d", 50 - p->ammo[am_clip]); feel(4, 5, 2, 0); printf(", brisk %d", 50 - p->ammo[am_clip]);
+    feel(3, 2, 4, 0); printf(", trembling %d\n", 50 - p->ammo[am_clip]); CHECK(p->ammo[am_clip] == 50);         // steering, brisk steering, trembling
+    feel(1, 0, 1, 60); CHECK(p->ammo[am_clip] == 50);                                              // a knock on the table
+    for (i = 0; i < 10; i++) feel(1, 3, .8f, 2.2f + i % 4 * .3f); printf("10 pinches while steering: %d shots\n", 50 - p->ammo[am_clip]); CHECK(p->ammo[am_clip] == 40);
+    ammo = p->ammo[am_clip]; Watch_PointerDown(.4f, -.1f); feel(.05f, 0, 1, 0); Watch_PointerUp(.4f, -.1f, 0); feel(.8f, 0, 1, 2.5f); CHECK(p->ammo[am_clip] == ammo - 1);  // a tap shakes the watch but is one shot
+    Watch_SetControl(CT_PINCH, 0); p->cheats &= ~CF_GODMODE; run(30); Watch_Pause(); run(3); ring(76); tap();
     Watch_Back(); run(3); Watch_Back(); run(5); CHECK(Watch_State() & ST_PLAYING);
     remove(".savegame/doomsav5.dsg"); Watch_Pause(); run(3); ring(-24.5f); shot(o, "24-exit"); CHECK(!strcmp(Menu_Text(Menu_Selected()), "SAVE & EXIT")); tap(); CHECK(Watch_HasQuit() && fopen(".savegame/doomsav5.dsg", "rb"));
     printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails); return fails;

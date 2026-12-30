@@ -5,13 +5,14 @@ import android.view.Surface;
 /** The native side (jni.c). */
 final class Engine {
     static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4, EV_ABOUT = 5;
-    static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16, MAP = 32;
+    static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16, MAP = 32, PINCH = 64;
     static final int KEY_USE = 0xa2;
     // control settings, in the order of the CT_ enum in watch.h
     static final int MOVE_SENS = 0, TURN_SENS = 1, TURN_SPEED = 2, DEAD_ZONE = 3, REV_MOVE = 4, REV_TURN = 5,
-            BODY = 6, FLICK = 8, CAL_DEAD = 9, CAL_FAR = 10, CAL_NEAR = 11, CAL_RIGHT = 12, CAL_LEFT = 13;
+            BODY = 6, FLICK = 8, PINCH_FIRE = 9,
+            CAL_DEAD = 10, CAL_FAR = 11, CAL_NEAR = 12, CAL_RIGHT = 13, CAL_LEFT = 14;
     static final String[] CONTROL_KEYS = {"moveSens", "turnSens", "turnSpeed", "dead", "revMove", "revTurn",
-            "body", "autodoor", "flick", "calDead", "calFar", "calNear", "calRight", "calLeft", "calDone", "helpDone"};
+            "body", "autodoor", "flick", "pinch", "calDead", "calFar", "calNear", "calRight", "calLeft", "calDone", "helpDone", "pinchLevel"};
 
     interface Listener { void onEngineEvent(int type, int strength); }
     static volatile Listener listener;
@@ -33,6 +34,7 @@ final class Engine {
     static native void back();
     static native void setAngles(float pitch, float roll);
     static native void pinch(boolean first, float x1, float y1, float x2, float y2);
+    static native void accel(float x, float y, float z, float dt);
     static native void pause();
     static native void setControl(int i, int value);
     static native int control(int i);

@@ -339,7 +339,6 @@ menu_t  NewDef =
 //
 enum
 {
-    endgame,
     messages,
     detail,
     scrnsize,
@@ -355,7 +354,6 @@ static void M_About(int choice) { Platform_Event(EV_ABOUT, 0); }
 
 menuitem_t OptionsMenu[]=
 {
-    {1,"M_ENDGAM",	M_EndGame,'e'},
     {1,"M_MESSG",	M_ChangeMessages,'m'},
     {1,"M_DETAIL",	M_ChangeDetail,'g'},
     {2,"M_SCRNSZ",	M_SizeDisplay,'s'},
@@ -2096,6 +2094,7 @@ static void M_ControlChange(int choice)
     if (c < 0) Watch_Calibrate();
     else if (c == CT_COUNT) Watch_ResetControls();
     else if (c < CT_TOGGLES) Watch_SetControl(c, choice ? v + 1 : v - 1);
+    else if (c == CT_PINCH && !v) Watch_PinchSetup();       // turned on once it knows your pinch
     else Watch_SetControl(c, !v);
 }
 
@@ -2104,6 +2103,7 @@ menuitem_t ControlsMenu[] =
     {1,"",M_ControlChange,0},
     {2,"",M_ControlChange,0}, {2,"",M_ControlChange,0}, {2,"",M_ControlChange,0}, {2,"",M_ControlChange,0},
     {1,"",M_ControlChange,0}, {1,"",M_ControlChange,0}, {1,"",M_ControlChange,0}, {1,"",M_ControlChange,0},
+    {1,"",M_ControlChange,0},
     {1,"",M_ControlChange,0}, {1,"",M_ControlChange,0}
 };
 menu_t ControlsDef = { arrlen(ControlsMenu), NULL, ControlsMenu, NULL, 0, 0, 0 };
@@ -2139,14 +2139,14 @@ char *Menu_Text(int i)
 {
     static char *names[][2] = {
         { "M_NGAME", "NEW GAME" }, { "M_OPTION", "OPTIONS" }, { "M_LOADG", "LOAD GAME" }, { "M_SAVEG", "SAVE GAME" },
-        { "M_QUITG", "QUIT" }, { "M_ENDGAM", "END GAME" }, { "M_MESSG", "MESSAGES" }, { "M_SVOL", "SOUND" },
+        { "M_QUITG", "QUIT" }, { "M_MESSG", "MESSAGES" }, { "M_SVOL", "SOUND" },
         { "M_SFXVOL", "VOLUME" }, { "SAVEEXIT", "SAVE & EXIT" }, { "HELP", "HOW TO PLAY" } };
     static char *freedoom[] = { "OUTPOST OUTBREAK", "MILITARY LABS", "EVENT HORIZON", "DOUBLE IMPACT",
         "PLEASE DON'T KILL ME!", "WILL THIS HURT?", "BRING ON THE PAIN", "EXTREME CARNAGE", "MAYHEM!" };
     static char *plain[] = { "EPISODE 1", "EPISODE 2", "EPISODE 3", "EPISODE 4",
         "VERY EASY", "EASY", "NORMAL", "HARD", "NIGHTMARE" };
     static char *controls[] = { "CALIBRATE", "MOVE SENSITIVITY", "TURN SENSITIVITY", "TURN SPEED", "DEAD ZONE",
-        "REVERSE MOVE", "REVERSE TURN", "TURN WITH BODY", "AUTO DOORS", "FLICK TO USE", "RESET ALL" };
+        "INVERT MOVEMENT", "INVERT TURNING", "TURN WITH BODY", "AUTO DOORS", "FLICK TO USE", "PINCH TO FIRE", "RESET ALL" };
     char *n = currentMenu->menuitems[i].name;
     int k;
     if (currentMenu == &LoadDef || currentMenu == &SaveDef) return savegamestrings[i];

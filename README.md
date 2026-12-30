@@ -18,6 +18,7 @@ free [Freedoom](https://freedoom.github.io/) game data, and developed on a Samsu
 | Move | Tilt the far edge down / up |
 | Turn | Tilt the right / left side down |
 | Fire | Touch and hold |
+| Fire, hands-free | Pinch thumb and finger of the watch hand (experimental, off until set up in Controls) |
 | Doors | Walk into them |
 | Switches, lifts | Tap USE when it appears, or flick your wrist |
 | Change weapon | Circle a finger around the edge, or turn the bezel |
@@ -45,8 +46,13 @@ The first level you play offers a short calibration, also at Pause > Controls > 
    tilt for "forward" becomes forward.
 3. **Try it**, then keep it or redo it.
 
-Pause > Controls also has sensitivity, turn speed and dead zone sliders (5 is the calibrated value), reversed
+Pause > Controls also has sensitivity, turn speed and dead zone sliders (5 is the calibrated value), inverted
 directions, turning with your body, automatic doors and the flick.
+
+**Pinch to fire** listens for the short jolt that thumb and finger send through the wrist (above about 15 Hz, where
+steering has little energy). Setting it up measures five of your pinches. It is not Samsung's Universal gestures feature, whose
+pinches are not passed on to apps, and it works on any watch with an accelerometer. While it is on, the low-health heartbeat is
+heard and seen but does not vibrate, because that would drown the pinches.
 
 ## Build
 
