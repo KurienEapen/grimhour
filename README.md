@@ -21,6 +21,7 @@ It ships with [Freedoom](https://freedoom.github.io/), so no original game files
 | Doors | Walk into them |
 | Switches, lifts | Tap USE when it appears, or flick your wrist |
 | Change weapon | Circle a finger around the edge, or turn the bezel |
+| Map | Map icon at the top. The game stands still; drag to look around, circle the edge or turn the bezel to zoom, double-tap to centre on yourself. Close with the X or the Back button |
 | Pause | Pause icon at the top, or the watch's Back button |
 | Menus | Circle the edge, turn the bezel or swipe to move; tap to choose |
 
@@ -66,6 +67,8 @@ Needs Wear OS 3 (API 30) or newer. Developed for the Galaxy Watch 4; other watch
 **Your own game file:** Freedoom is replaced by a `doom.wad`, `doom1.wad` or `doom2.wad` pushed to the watch:
 
     adb push doom.wad /sdcard/Android/data/com.wristdoom/files/
+
+Level names, messages and story text stay Freedoom's in that case; the engine's original texts were removed.
 
 ## How it works
 

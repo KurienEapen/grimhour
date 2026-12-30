@@ -204,7 +204,7 @@ public class MainActivity extends Activity
 
     @Override public void onBackPressed() {
         int state = started ? Engine.state() : Engine.TITLE;
-        if ((state & Engine.MENU) != 0) Engine.back();
+        if ((state & (Engine.MENU | Engine.MAP)) != 0) Engine.back();
         else if ((state & Engine.TITLE) != 0) finishAndRemoveTask();
         else Engine.pause();
     }

@@ -115,8 +115,8 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     Watch_PointerDown(0, .3f); Watch_PointerUp(0, -.3f, 0); run(5); CHECK(Menu_Selected() == 3);
     tapat(0, .5f); CHECK(messageToPrint); shot(o, "7-nightmare"); tapat(-.4f, .3f); CHECK(!messageToPrint && !(Watch_State() & ST_PLAYING));
     tap(); tap(); tap(); ring(-50); CHECK(Menu_Selected() == 2); tap(); run(80); CHECK(Watch_State() & ST_PLAYING);
-    int ammo = p->ammo[am_clip]; tapat(0, -.72f); CHECK(!strcmp(Menu_Title(), "PAUSED") && (Watch_State() & ST_MENU)); Watch_Back(); run(5); CHECK(Watch_State() & ST_PLAYING);
-    tapat(0, -.85f); shot(o, "18-pause"); CHECK(!strcmp(Menu_Text(Menu_Selected()), "RESUME"));
+    int ammo = p->ammo[am_clip]; tapat(-.2f, -.72f); CHECK(!strcmp(Menu_Title(), "PAUSED") && (Watch_State() & ST_MENU)); Watch_Back(); run(5); CHECK(Watch_State() & ST_PLAYING);
+    tapat(-.2f, -.85f); shot(o, "18-pause"); CHECK(!strcmp(Menu_Text(Menu_Selected()), "RESUME"));
     ring(76); CHECK(!strcmp(Menu_Text(Menu_Selected()), "CONTROLS")); shot(o, "19-pause-ring"); tap(); CHECK(Watch_State() & ST_CONTROLS);
     CHECK(!strcmp(Menu_Text(0), "CALIBRATE")); ring(24.5f);
     events[EV_SETTING] = 0; tapat(.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 6 && events[EV_SETTING]); tapat(-.5f, .05f); tapat(-.5f, .05f); CHECK(Watch_GetControl(CT_MOVE_SENS) == 4);
@@ -143,7 +143,20 @@ run(60); shot(o, "1-title"); CHECK(!(Watch_State() & ST_PLAYING)); run(1500); CH
     CHECK((Watch_State() & ST_PLAYING) && fopen(".savegame/doomsav0.dsg", "rb")); p->health = p->mo->health = 9;
     Watch_TapKey(KEY_F3); run(5); CHECK(!strcmp(Menu_Title(), "LOAD") && !strncmp(Menu_Text(Menu_Selected()), "AUTO", 4)); shot(o, "12-load");
     tap(); run(60); CHECK(p->health == 63);
-    Watch_TapKey(KEY_TAB); run(8); shot(o, "13-map"); Watch_TapKey(KEY_TAB); run(8);
+    // the map: freezes everything, zooms, drags, recentres, and closes with the X or Back
+    for (i = 0; i < numlines; i++) if (i % 5) lines[i].flags |= ML_MAPPED;
+    fixed_t hx = p->mo->x, hy = p->mo->y; int lt, hash; mobj_t *imp = P_SpawnMobj(hx, hy, ONFLOORZ, MT_TROOPSHOT); imp->momx = FRACUNIT; imp->target = p->mo;
+    ammo = p->ammo[am_clip]; a = p->mo->angle; tapat(.2f, -.8f); CHECK(Watch_State() == ST_MAP); CHECK(!strcmp(Hud_MapTitle(), "E1M1: Outer Prison")); shot(o, "13-map");
+    lt = leveltime; hash = imp->x; Watch_SetMovement(1, 1); Watch_AddYaw(1); run(100);
+    CHECK(leveltime == lt && imp->x == hash && p->mo->x == hx && p->mo->y == hy && p->mo->angle == a);
+    ring(50); shot(o, "32-map-close"); ring(-100); ring(-100); shot(o, "33-map-far"); ring(100);
+    Watch_PointerDown(.3f, .2f); for (i = 1; i <= 10; i++) Watch_PointerMove(.3f - .05f * i, .2f - .04f * i); Watch_PointerUp(-.2f, -.2f, 0); run(3); shot(o, "34-map-drag");
+    CHECK(Watch_State() == ST_MAP); Watch_PointerDown(0, 0); Watch_PointerUp(0, 0, 0); run(3); Watch_PointerDown(0, 0); Watch_PointerUp(0, 0, 0); run(1); shot(o, "35-map-centred");
+    remove(".savegame/doomsav5.dsg"); Watch_AutoSave(); CHECK(fopen(".savegame/doomsav5.dsg", "rb") && Watch_State() == ST_MAP && leveltime == lt);    // app left with the map open
+    Watch_SetMovement(0, 0); tapat(0, -.8f); CHECK(Watch_State() == ST_PLAYING); run(10); CHECK(leveltime > lt && p->ammo[am_clip] == ammo && p->mo->x == hx);
+    tapat(.35f, -.75f); CHECK(Watch_State() == ST_MAP); Watch_Back(); run(3); CHECK(Watch_State() == ST_PLAYING); run(30); CHECK(p->ammo[am_clip] == ammo);
+    tapat(.2f, -.8f); Watch_Bezel(1); Watch_Bezel(1); run(5); tapat(-.3f, -.75f); run(60); CHECK(Watch_State() == ST_PLAYING && p->readyweapon == wp_pistol);
+    Watch_Pause(); run(3); for (i = 0; i < Menu_Count(); i++) CHECK(strcmp(Menu_Text(i), "MAP")); Watch_Back(); run(5); CHECK(Watch_State() == ST_PLAYING);
     p->health = p->mo->health = 0; p->playerstate = PST_DEAD; run(20); tap(); run(60); CHECK(p->playerstate == PST_LIVE && p->health == 100);
     for (i = 1; i <= 3; i++)        // doors and switches, on a map with both
     {

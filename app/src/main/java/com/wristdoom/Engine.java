@@ -5,7 +5,7 @@ import android.view.Surface;
 /** The native side (jni.c). */
 final class Engine {
     static final int EV_BEAT = 0, EV_HURT = 1, EV_TICK = 2, EV_QUIT = 3, EV_SETTING = 4;
-    static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16;
+    static final int PLAYING = 1, MENU = 2, TITLE = 4, CONTROLS = 8, CALIBRATING = 16, MAP = 32;
     static final int KEY_USE = 0xa2;
     // control settings, in the order of the CT_ enum in watch.h
     static final int MOVE_SENS = 0, TURN_SENS = 1, TURN_SPEED = 2, DEAD_ZONE = 3, REV_MOVE = 4, REV_TURN = 5,

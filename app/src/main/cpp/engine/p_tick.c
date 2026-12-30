@@ -22,6 +22,7 @@
 #include "p_local.h"
 
 #include "doomstat.h"
+#include "watch.h"
 
 
 int	leveltime;
@@ -130,7 +131,7 @@ void P_Ticker (void)
 		
     // pause if in menu and at least one tic has been run
     if ( !netgame
-	 && menuactive
+	 && (menuactive || Watch_MapOpen())
 	 && !demoplayback
 	 && players[consoleplayer].viewz != 1)
     {

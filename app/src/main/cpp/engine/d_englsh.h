@@ -690,4 +690,6 @@
 #define CC_HERO	"OUR HERO"
 
 
+#include "freedoom_text.h"
+
 #endif

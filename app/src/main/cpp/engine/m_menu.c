@@ -2058,7 +2058,6 @@ static void M_PauseResume(int choice) { M_ClearMenus(); }
 static void M_PauseSave(int choice) { M_SaveGame(0); SaveDef.prevMenu = currentMenu == &SaveDef ? &PauseDef : &MainDef; }
 static void M_PauseLoad(int choice) { M_LoadGame(0); LoadDef.prevMenu = &PauseDef; }
 static void M_PauseSound(int choice) { M_Sound(0); SoundDef.prevMenu = &PauseDef; }
-static void M_PauseMap(int choice) { M_ClearMenus(); Watch_TapKey(KEY_TAB); }
 static void M_PauseMain(int choice) { M_SetupNextMenu(&MainDef); }
 static void M_PauseExit(int choice) { M_ClearMenus(); Watch_Exit(); }
 
@@ -2068,7 +2067,6 @@ menuitem_t PauseMenu[] =
     {1,"SAVE GAME",	M_PauseSave,'s'},
     {1,"LOAD GAME",	M_PauseLoad,'l'},
     {1,"CONTROLS",	M_OpenControls,'c'},
-    {1,"MAP",		M_PauseMap,'m'},
     {1,"SOUND",		M_PauseSound,'v'},
     {1,"MAIN MENU",	M_PauseMain,'n'},
     {1,"SAVEEXIT",	M_PauseExit,'e'}

@@ -7,8 +7,8 @@ android {
         applicationId 'com.wristdoom'
         minSdk 30
         targetSdk 34
-        versionCode 5
-        versionName '1.4'
+        versionCode 6
+        versionName '1.5'
         ndk { abiFilters 'armeabi-v7a', 'arm64-v8a' }   // the Watch 4 runs 32-bit apps
     }
     // a throwaway key kept with the project, so builds from any machine can update each other

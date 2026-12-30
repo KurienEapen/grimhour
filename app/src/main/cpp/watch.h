@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 enum { EV_BEAT, EV_HURT, EV_TICK, EV_QUIT, EV_SETTING };        // Platform_Event types
-enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16 };
+enum { ST_PLAYING = 1, ST_MENU = 2, ST_TITLE = 4, ST_CONTROLS = 8, ST_CALIBRATING = 16, ST_MAP = 32 };
 // Controls: levels 1..10 first, then on/off. Java and the menu in m_menu.c use the same order.
 enum { CT_MOVE_SENS, CT_TURN_SENS, CT_TURN_SPEED, CT_DEAD_ZONE,
        CT_REV_MOVE, CT_REV_TURN, CT_BODY, CT_AUTO_DOORS, CT_FLICK, CT_COUNT, CT_TOGGLES = CT_REV_MOVE,
@@ -18,6 +18,7 @@ void Watch_Present(const uint8_t *indexed, const uint32_t *palette);
 void Watch_AddMovement(int *forward, short *angleturn);
 char *Watch_SaveName(void);
 void Watch_Quit(void);
+int  Watch_MapOpen(void);                                       // the game stands still meanwhile
 
 // --- the engine's menu (end of m_menu.c)
 int  Menu_Count(void);
@@ -50,7 +51,7 @@ void Watch_SetControl(int i, int value);
 void Watch_ResetControls(void);
 void Watch_SetAngles(float pitch, float roll);                  // while ST_CALIBRATING: degrees, > 0 is far edge / right side down
 void Watch_Calibrate(void);                                     // engine thread
-void Watch_Back(void);                                          // leave the current menu page
+void Watch_Back(void);                                          // leave the map or the current menu page
 void Watch_Exit(void);                                          // save progress, then quit
 void Watch_Bezel(int direction);
 void Watch_SetMovement(float forward, float turn);              // forward -1..1; turn -2..2, > 0 is right

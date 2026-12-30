@@ -19,6 +19,7 @@
 #include "m_menu.h"
 #include "p_local.h"
 #include "r_main.h"
+#include "r_state.h"
 #include "sounds.h"
 #include "v_video.h"
 #include "w_wad.h"
@@ -87,13 +88,16 @@ static atomic_int cal_step;
 enum { CAL_OK = 1, CAL_CANCEL, CAL_REDO };
 static atomic_int cal_request;              // from the finger to the engine thread
 
+static atomic_int map_open;
+int Watch_MapOpen(void) { return map_open; }
+
 int Watch_State(void)
 {
     int s = 0;
     if (menuactive) s |= ST_MENU | (cal_step == CAL_NONE ? Menu_IsControls() ? ST_CONTROLS : 0
                                     : cal_step == CAL_TRY ? ST_CONTROLS : ST_CALIBRATING);
     else if (gamestate == GS_DEMOSCREEN) s |= ST_TITLE;
-    if (gamestate == GS_LEVEL && usergame && !demoplayback && !menuactive) s |= ST_PLAYING;
+    if (gamestate == GS_LEVEL && usergame && !demoplayback && !menuactive) s |= map_open ? ST_MAP : ST_PLAYING;
     return s;
 }
 
@@ -101,14 +105,41 @@ int Watch_State(void)
 
 #define RING 0.80f                          // touches beyond this are on the edge ring
 #define RING_STEP 0.42f                     // 24 degrees per step
-static enum { P_NONE, P_HOLD, P_RING, P_MENU } ptr;
+static enum { P_NONE, P_HOLD, P_RING, P_MENU, P_MAP } ptr;
 static float ptr_x, ptr_y, ring_angle, ring_acc;
 static int held_key, ring_used, system_ring;
 static atomic_int skip_stats;
 
+// ---- the map: a view of its own, in map units, y up
+static _Atomic float map_x, map_y, map_radius = 900;         // radius: what the edge of the screen reaches
+static float map_box[4], map_widest;        // bounds of the level: left, bottom, right, top
+static atomic_int map_wanted, map_touched;
+static uint32_t map_since, map_tapped;
+#define MAP_CLOSEST 250.0f
+
+static void MapZoom(int dir)                // > 0 is closer
+{
+    map_radius = clampf(map_radius * (dir > 0 ? 0.8f : 1.25f), MAP_CLOSEST, map_widest);
+    map_touched = 1;
+}
+
+static void MapDrag(float dx, float dy)     // the map follows the finger
+{
+    map_x = clampf(map_x - dx * map_radius, map_box[0], map_box[2]);
+    map_y = clampf(map_y + dy * map_radius, map_box[1], map_box[3]);
+    map_touched = 1;
+}
+
+static void MapCentre(void)
+{
+    map_x = players[consoleplayer].mo->x / 65536.0f;
+    map_y = players[consoleplayer].mo->y / 65536.0f;
+}
+
 static void Step(int dir)
 {
     if (cal_step) return;
+    if (map_open) { MapZoom(dir); return; }
     if (menuactive) Watch_TapKey(dir > 0 ? KEY_DOWNARROW : KEY_UPARROW);
     else Watch_TapKey(dir > 0 ? key_nextweapon : key_prevweapon);
 }
@@ -156,11 +187,13 @@ void Watch_ResetControls(void)
 void Watch_Back(void)
 {
     if (cal_step) { cal_request = CAL_CANCEL; return; }
+    if (map_open) { map_open = 0; return; }
     if (menuactive) Watch_TapKey(!messageToPrint && Menu_HasParent() ? KEY_BACKSPACE : KEY_ESCAPE);
 }
 
 static int InUseButton(float x, float y) { return fabsf(x) < 0.42f && y > 0.6f; }
-static int InPauseButton(float x, float y) { return fabsf(x) < 0.32f && y < -0.7f; }
+// pause and map share the top of the screen; on the map all of it is the X
+static int InTopButtons(float x, float y) { return fabsf(x) < 0.52f && y < -0.68f; }
 
 static void MenuTap(float x, float y)
 {
@@ -197,12 +230,18 @@ static void Tap(float x, float y)
     else Watch_TapKey(KEY_USE);
 }
 
+static float drag_x, drag_y;
+static int map_dragged;
+
 void Watch_PointerDown(float x, float y)
 {
+    drag_x = x;
+    drag_y = y;
     ptr_x = x;
     ptr_y = y;
     ring_used = 0;
-    if (x * x + y * y > RING * RING || ((Watch_State() & ST_PLAYING) && (InPauseButton(x, y) || InUseButton(x, y))))
+    map_dragged = 0;
+    if (x * x + y * y > RING * RING || ((Watch_State() & ST_PLAYING) && (InTopButtons(x, y) || InUseButton(x, y))))
     {
         ptr = P_RING;
         ring_angle = atan2f(y, x);
@@ -214,12 +253,21 @@ void Watch_PointerDown(float x, float y)
         held_key = players[consoleplayer].playerstate == PST_DEAD ? KEY_USE : KEY_FIRE;
         Watch_Key(1, held_key);
     }
-    else ptr = P_MENU;
+    else ptr = map_open && !InTopButtons(x, y) ? P_MAP : P_MENU;
 }
 
 void Watch_PointerMove(float x, float y)
 {
     float a, d;
+    if (ptr == P_MAP && map_open)
+    {
+        if (!map_dragged && hypotf(x - ptr_x, y - ptr_y) < 0.06f) return;      // a tap is never quite still
+        if (map_dragged) MapDrag(x - drag_x, y - drag_y);
+        map_dragged = 1;
+        drag_x = x;
+        drag_y = y;
+        return;
+    }
     // near the centre the angle is meaningless
     if (ptr != P_RING || system_ring || x * x + y * y < 0.16f) return;
     a = atan2f(y, x);
@@ -240,9 +288,23 @@ void Watch_PointerUp(float x, float y, int cancelled)
     ptr = P_NONE;
     if (was == P_HOLD) Watch_Key(0, held_key);
     if (was == P_HOLD || was == P_NONE || cancelled || ring_used) return;
+    if (map_open)
+    {
+        uint32_t now = DG_GetTicksMs();
+        if (map_dragged || fabsf(dx) >= 0.2f || fabsf(dy) >= 0.2f) map_tapped = 0;
+        else if (InTopButtons(ptr_x, ptr_y)) map_open = 0;
+        else if (map_tapped && now - map_tapped < 400) { MapCentre(); map_tapped = 0; }
+        else map_tapped = now;
+        return;
+    }
+    if (was == P_MAP) return;                               // closed under the finger
     if (fabsf(dx) < 0.2f && fabsf(dy) < 0.2f)
     {
-        if ((Watch_State() & ST_PLAYING) && InPauseButton(ptr_x, ptr_y)) Watch_Pause();
+        if ((Watch_State() & ST_PLAYING) && InTopButtons(ptr_x, ptr_y))
+        {
+            if (ptr_x < 0) Watch_Pause();
+            else map_wanted = 1;
+        }
         else Tap(ptr_x, ptr_y);
     }
     else if (was == P_MENU && menuactive && !messageToPrint)
@@ -264,6 +326,30 @@ void Watch_AddMovement(int *forward, short *angleturn)
     if (!(Watch_State() & ST_PLAYING)) return;
     *forward += (int)(clampf(move_forward, -1, 1) * 50);            // 50 = running
     *angleturn += (short)clampf(yaw - clampf(move_turn, -2, 2) * 1150, -8000, 8000);
+}
+
+static void MapFrame(void)
+{
+    int i;
+    if (gamestate != GS_LEVEL || !usergame || menuactive) map_open = 0;
+    if (!atomic_exchange(&map_wanted, 0) || !(Watch_State() & ST_PLAYING) || !players[consoleplayer].mo) return;
+    map_box[0] = map_box[1] = 1e6f;
+    map_box[2] = map_box[3] = -1e6f;
+    for (i = 0; i < numvertexes; i++)
+    {
+        float x = vertexes[i].x / 65536.0f, y = vertexes[i].y / 65536.0f;
+        map_box[0] = fminf(map_box[0], x); map_box[2] = fmaxf(map_box[2], x);
+        map_box[1] = fminf(map_box[1], y); map_box[3] = fmaxf(map_box[3], y);
+    }
+    map_widest = fmaxf(MAP_CLOSEST, 0.6f * hypotf(map_box[2] - map_box[0], map_box[3] - map_box[1]));
+    map_radius = clampf(map_radius, MAP_CLOSEST, map_widest);
+    MapCentre();
+    map_since = DG_GetTicksMs();
+    map_touched = 0;
+    map_tapped = 0;
+    move_forward = move_turn = 0;
+    map_open = 1;
+    Platform_Event(EV_TICK, 0);
 }
 
 // ---------------------------------------------------------------- calibration
@@ -870,7 +956,6 @@ static void DrawHud(void)
             Dot(0.42f + n++ * 0.12f, 0.6f, 0.038f, key_colour[i]);
         }
     if (Hud_Message()[0]) DrawHudMessage(Hud_Message());
-    else if (automapactive) Label(0, -0.62f, 0.085f, 1.4f, Hud_MapTitle(), DULL);
 }
 
 static void Bar(float cx, float cy, float hw, float hh, uint32_t c)
@@ -885,9 +970,114 @@ static void DrawPauseButton(void)
     int i;
     for (i = -1; i <= 1; i += 2)
     {
-        Bar(i * 0.055f, -0.86f, 0.042f, 0.085f, 0xff000000u);
-        Bar(i * 0.055f, -0.86f, 0.028f, 0.071f, CREAM);
+        Bar(-0.2f + i * 0.055f, -0.83f, 0.042f, 0.085f, 0xff000000u);
+        Bar(-0.2f + i * 0.055f, -0.83f, 0.028f, 0.071f, CREAM);
     }
+}
+
+// A smooth line, clipped to the screen; `wide` is in the same units as the positions.
+static void Line(float ax, float ay, float bx, float by, float wide, uint32_t c)
+{
+    float d[2] = { bx - ax, by - ay }, p[2] = { ax, ay }, t0 = 0, t1 = 1, m, slope, hw;
+    int k, i, j, i0, i1, steep;
+    for (k = 0; k < 2; k++)
+    {
+        float lo, hi, t;
+        if (fabsf(d[k]) < 1e-6f) { if (fabsf(p[k]) > 1.02f) return; continue; }
+        lo = (-1.02f - p[k]) / d[k];
+        hi = (1.02f - p[k]) / d[k];
+        if (lo > hi) { t = lo; lo = hi; hi = t; }
+        t0 = fmaxf(t0, lo);
+        t1 = fminf(t1, hi);
+    }
+    if (t0 >= t1) return;
+    bx = cv_w / 2.0f + (ax + d[0] * t1) * cv_r;
+    by = cv_h / 2.0f + (ay + d[1] * t1) * cv_r;
+    ax = cv_w / 2.0f + (ax + d[0] * t0) * cv_r;
+    ay = cv_h / 2.0f + (ay + d[1] * t0) * cv_r;
+    steep = fabsf(by - ay) > fabsf(bx - ax);
+    if (steep) { m = ax; ax = ay; ay = m; m = bx; bx = by; by = m; }
+    if (ax > bx) { m = ax; ax = bx; bx = m; m = ay; ay = by; by = m; }
+    slope = bx - ax > 0.01f ? (by - ay) / (bx - ax) : 0;
+    hw = wide * cv_r / 2 * sqrtf(1 + slope * slope);
+    i0 = (int)floorf(ax + 0.5f);
+    i1 = (int)floorf(bx + 0.5f);
+    for (i = i0; i <= i1; i++)
+    {
+        m = ay + (clampf(i, ax, bx) - ax) * slope;
+        for (j = (int)floorf(m - hw - 0.5f); j <= m + hw + 1; j++)
+        {
+            int a = (int)(255 * clampf(hw + 0.5f - fabsf(j - m), 0, 1));
+            if (steep) Blend(j, i, c, a);
+            else Blend(i, j, c, a);
+        }
+    }
+}
+
+static void DrawMapButton(void)             // a folded map
+{
+    static const float x[4] = { -0.105f, -0.035f, 0.035f, 0.105f }, y[4] = { -0.03f, 0.01f, -0.03f, 0.01f };
+    int pass, i;
+    for (pass = 0; pass < 2; pass++)
+        for (i = 0; i < 4; i++)
+        {
+            float w = pass ? 0.02f : 0.055f, cx = 0.2f + x[i], cy = -0.82f + y[i];
+            uint32_t c = pass ? CREAM : 0xff000000u;
+            Line(cx, cy - 0.065f, cx, cy + 0.065f, w, c);
+            if (i == 3) continue;
+            Line(cx, cy - 0.065f, 0.2f + x[i + 1], -0.885f + y[i + 1], w, c);
+            Line(cx, cy + 0.065f, 0.2f + x[i + 1], -0.755f + y[i + 1], w, c);
+        }
+}
+
+static void DrawMap(void)
+{
+    player_t *p = &players[consoleplayer];
+    float s = 1 / map_radius, ox = map_x, oy = map_y, x, y, a;
+    int i, pass;
+#define MX(v) (((v) / 65536.0f - ox) * s)
+#define MY(v) ((oy - (v) / 65536.0f) * s)
+    Clear(RGB(16, 0, 0));
+    for (pass = 0; pass < 3; pass++)        // walls go on top
+        for (i = 0; i < numlines; i++)
+        {
+            line_t *l = &lines[i];
+            int kind;
+            uint32_t c;
+            if (l->flags & ML_DONTDRAW) continue;
+            if (!(l->flags & ML_MAPPED))
+            {
+                if (!p->powers[pw_allmap]) continue;
+                kind = 0; c = RGB(95, 85, 85);              // known from a computer map only
+            }
+            else if (!l->backsector || (l->flags & ML_SECRET)) { kind = 2; c = RGB(255, 90, 40); }
+            else if (l->special == 39 || l->special == 97) { kind = 2; c = RGB(90, 200, 120); }      // teleporter
+            else if (l->backsector->floorheight != l->frontsector->floorheight) { kind = 0; c = RGB(150, 95, 60); }
+            else if (l->backsector->ceilingheight != l->frontsector->ceilingheight) { kind = 1; c = RGB(255, 210, 90); }
+            else continue;
+            if (kind == pass) Line(MX(l->v1->x), MY(l->v1->y), MX(l->v2->x), MY(l->v2->y), kind ? 0.013f : 0.008f, c);
+        }
+    // you: always the same size, whatever the zoom
+    x = MX(p->mo->x);
+    y = MY(p->mo->y);
+    a = p->mo->angle / 4294967296.0f * 6.2831853f;
+    for (pass = 0; pass < 2; pass++)
+        for (i = 0; i <= 12; i++)
+        {
+            float k = -1 + i / 6.0f, dx = cosf(a), dy = -sinf(a), g = pass ? 1 : 1.35f;
+            Line(x - (dx * 0.05f + dy * 0.055f * k) * g, y - (dy * 0.05f - dx * 0.055f * k) * g,
+                 x + dx * 0.085f * g, y + dy * 0.085f * g, 0.016f, pass ? RGB(255, 255, 255) : 0xff000000u);
+        }
+    Dot(0, -0.83f, 0.125f, 0xff000000u);
+    Dot(0, -0.83f, 0.11f, RGB(60, 20, 12));
+    Line(-0.05f, -0.88f, 0.05f, -0.78f, 0.03f, CREAM);
+    Line(-0.05f, -0.78f, 0.05f, -0.88f, 0.03f, CREAM);
+    if (!map_touched && DG_GetTicksMs() - map_since < 4000)
+    {
+        Outlined(0, 0.6f, 0.08f, 1.3f, "DRAG TO LOOK AROUND", WARM);
+        Outlined(0, 0.74f, 0.08f, 1.1f, "CIRCLE EDGE TO ZOOM", WARM);
+    }
+    else Outlined(0, 0.76f, 0.075f, 1.0f, Hud_MapTitle(), DULL);
 }
 
 static void DrawUseButton(void)
@@ -988,10 +1178,11 @@ void Watch_Present(const uint8_t *src, const uint32_t *pal)
         if (story) { Clear(RGB(16, 0, 0)); DrawStory(story, count); }
         else { Picture(src, 1, 1); Picture(src, 0.6f, 0); }         // artwork: show all of it
     }
+    else if (Watch_State() & ST_MAP) DrawMap();
     else Picture(src, 1, 0);
     if (gamestate == GS_DEMOSCREEN && !menuactive) Outlined(0, 0.8f, 0.09f, 0.95f, "TAP TO START", WARM);
     if (playing && glow > 0.02f) RedRing(glow);
-    if (playing) { DrawHud(); DrawPauseButton(); if (show_use) DrawUseButton(); }
+    if (playing) { DrawHud(); DrawPauseButton(); DrawMapButton(); if (show_use) DrawUseButton(); }
     Platform_UnlockFrame();
 }
 
@@ -1129,6 +1320,7 @@ void Watch_Exit(void) { exit_wanted = 1; }
 void Watch_Frame(void)
 {
     if (atomic_exchange(&pause_wanted, 0)) Menu_OpenPause();
+    MapFrame();
     if (atomic_exchange(&controls_changed, 0)) Platform_Event(EV_SETTING, 0);
     if (exit_wanted)
     {
